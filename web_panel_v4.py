@@ -1,4047 +1,3951 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+"""
+====================================================================
+  ρ 𝕣 ꪜ 𝕣 अब्बू ☽ GC USERBOT - WEB EDITION - ONE FILE (igrapiweb transport)
 
+  SAME bot as rnk_gc_userbot_LIVE.py - same engine, same commands,
+  same fleet system, same logic. The ONLY difference is the
+  transport: instead of the mobile private API (instagrapi), this
+  edition talks to Instagram's WEB stack (www.instagram.com) via
+  the igrapiweb library - the stack the real website uses.
+  Needs:  pip install igrapiweb
+  NOTE: the sessionids for THIS edition must be WEB sessionids
+  (from a browser logged in at instagram.com) - same SESSION
+  SECTION below, RP pastes them there as usual.
+====================================================================
+Bot: @prvrkengluckyleng  |  Owner: ρ 𝕣 ꪜ 𝕣 अब्बू ☽ (@praveerfucks)
+
+This single file contains EVERYTHING: the command engine AND the
+live Instagram runner. There is no separate engine file, no demo
+file, nothing else to keep next to it.
+
+JUST RUN IT (no arguments):
+
+    python3 rnk_gc_userbot_WEB.py
+
+It asks you, in the terminal:
+  1. GC thread link (paste the instagram.com/direct/t/<id>/ link)
+  2. @prvrkengluckyleng sessionid - either from the SESSION SECTION at the top of
+     this file (RP pastes it there once; then zero prompts) or from a
+     hidden prompt (kept only in this process's
+     memory, NEVER saved to a file, NEVER paste it in any chat)
+  3. It verifies the login + thread, shows the GC members it sees,
+     then asks "Start the bot LIVE? [y/N]" - press y and it's live.
+     Ctrl+C stops it.
+
+Files this bot creates next to itself (automatic):
+  admins.json   - the bot-admin list (!addadmin)
+  welcome.json  - your custom welcome (!setwelcome)
+
+Commands are owner/bot-admin ONLY (everyone else is ignored):
+  !menu  !ping  !welcome [text]  !setwelcome <text>  !time
+  !react <emoji> @user  !unreact @user  !reactoff
+  !say <text>  !dsay <text> (max 1000x/bot)  !stop
+  !sliderply <text> / !sliderply off - slide-reply every GC message
+  !add @user  !kick @user  !giveadmin @user  !removeadmin @user
+  !gcnc <name>  !showpfp @user
+  !addbot <sessionid>  !bots  !removebot <number>   (multi-bot, below)
+
+MULTI-BOT: Bot 1 is the MAIN bot (@prvrkengluckyleng). The owner can add more bot
+accounts live from the GC with
+  !addbot <sessionid>
+They join as Bot 2, Bot 3, Bot 4... with FULL authority, same as Bot 1
+(RP's rule, 2026-11-14): every bot runs commands, executes GC actions
+and reacts to the shared !react targets. Two coordination rules keep
+the fleet sane: (1) a fleet-wide claim means each message's sends /
+actions are executed by exactly ONE bot (reactions are per-bot, so a
+target's message collects a reaction from EVERY bot), and (2) only
+Bot 1 displays the !menu. !bots lists the fleet, !removebot <n> stops
+a bot.
+At startup (interactive mode) the file also offers hidden-prompt bot
+adding - the safer way, since a sessionid typed in the GC is visible
+to every GC member and a sessionid is a full login key.
+MULTI-GC (2026-11-28): the fleet serves MANY GCs at once. Add a bot
+to a new GC and type !active there (owner/admin) - Bot 1's inbox
+watcher spots it within ~5s, activates the GC fleet-wide and
+confirms "✅ Bot activated in this GC". !deactive silences one GC,
+!gcs lists the active set, and the set persists in active_gcs.json
+across restarts (the SESSION SECTION / --thread GC is the seed).
+Chat state is isolated per GC - slider, dsay, slide locks and react
+targets in GC A never touch GC B - while admins, sudoers and the
+custom welcome stay global. A bot that is not a member of an active
+GC skips it cleanly.
+  !addadmin @user  !removebotadmin @user  !admins
+  !coin !shout
+
+Advanced (optional): --thread <id|link>, --session-file <path>,
+  --poll <seconds, min 2, default 3>, --check (verify only),
+  --self-test (offline sanity tests with a fake client)
+====================================================================
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import sys
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import getpass
 import os
 import re
-import sys
-import json
-import time
-import uuid
-import signal
-import random
-import socket
-import hashlib
-import inspect
 import threading
-from collections import deque
-from contextlib import asynccontextmanager
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
-from typing import Optional
+import time
+from types import SimpleNamespace
+import urllib.request
 
-# Embedded environment configuration (no external env vars required)
-os.environ["PANEL_TOKEN"] = "KENG"
-os.environ["DATA_DIR"] = "/data" if os.path.isdir("/data") else "./data"
-os.environ["SOCKET_POOL"] = "1"
-os.environ["WS_WORKER_RECYCLE_SEC"] = "3600"
-os.environ["UVICORN_BACKLOG"] = "2048"
-os.environ["UVICORN_LIMIT_CONCURRENCY"] = "256"
+# --------------------------------------------------------------------------
+# Config
+# --------------------------------------------------------------------------
 
-import psutil
-import requests
-import uvicorn
-from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse
-from instagrapi import Client
-from instagrapi.exceptions import BadPassword, ClientNeedsUpgradeError, TwoFactorRequired
-from pydantic import BaseModel
+OWNER_NAME = "PRVR"
+OWNER_USERNAME = "praveerfucks"          # owner account (always an admin)
+BOT_USERNAME = "prvrkengluckyleng"            # the bot / userbot account
+TZ = ZoneInfo("Asia/Kolkata")
 
-try:
-    from igrapiweb import make_ig_web_socket
-    IGRAPIWEB_AVAILABLE = True
-except Exception:
-    make_ig_web_socket = None
-    IGRAPIWEB_AVAILABLE = False
+DSAY_MAX_SENDS = 1000              # !dsay ceiling per bot - RP's explicit
+                                   # choice 2026-11-14 after the spam-filter
+                                   # risk was laid out ('loop till I stop it');
+                                   # !stop ends a run long before this in practice
+DSAY_INTERVAL_MS = 600             # !dsay gap per bot, milliseconds (RP)
 
-# ======================== CONFIG ========================
-
-PORT = 8080
-PANEL_TOKEN = "KENG"
-
-IG_APP_VERSION = "355.0.0.47.96"
-IG_VERSION_CODE = "656018442"
-IG_USER_AGENT = (
-    f"Instagram {IG_APP_VERSION} Android (34/14; 480dpi; 1080x2400; samsung; SM-S918B; dm3q; qcom; en_US; {IG_VERSION_CODE})"
-)
-
-DATA_DIR = os.environ["DATA_DIR"]
-os.makedirs(DATA_DIR, exist_ok=True)
-ACCOUNTS_FILE = os.path.join(DATA_DIR, "accounts.json")
-TEMPLATE_FILE = os.path.join(DATA_DIR, "template.json")
-WS_SESSIONS_FILE = os.path.join(DATA_DIR, "ws_sessions.json")
-
-DEFAULT_SINGLE_LINE_TEMPLATE = "<{TARGET}> Kɪ Mᴀᴀ Mᴏᴛɪ !< Gᴀɴᴅ Wᴀʟɪ> Rᴀɴᴅ!> <😎>"
-DEFAULT_GROUP_TITLE_TEMPLATE = "{TARGET} <⚡️>"
-LINE_GAPS_AFTER = [6, 6, 6, 7, 7, 7, 7, 7, 7, 7, 1]
-
-EMOJI_POOL = [
-    "😎", "🦊", "🐉", "🦅", "🦂", "🦈", "🐺", "🦁",
-    "☄️", "💥", "🗡️", "🛡️", "👑", "💎", "🎯", "🧨",
+# ==========================================================================
+# SESSION SECTION - RP fills this in ONCE, on his own Mac, and never has
+# to type a sessionid at startup again.
+#
+# HOW: open this file, paste each sessionid between the quotes below,
+# save, run. First entry = Bot 1 (must be @prvrkengluckyleng). Add one line per
+# extra bot (Bot 2, 3, 4...) - those accounts must already be members
+# of the GC. GC_THREAD is optional: paste the GC thread id/link too
+# and the bot starts with ZERO prompts.
+#
+# WARNING: a sessionid is a FULL LOGIN KEY. With this section filled,
+# anyone who gets hold of this file owns these accounts. Do not send
+# or share the filled file anywhere. Leave the entries empty to fall
+# back to the hidden startup prompts instead.
+# ==========================================================================
+SESSION_IDS = [
+     "59768084770%3AZlzgwc2yawJNRi%3A25%3AAYkQmQGM_KIM3ta8X4gUe2SPwVuGBuiK5XLKFHelZA",  # Bot 1 - @prvrkengluckyleng sessionid here
+    
 ]
-
-SUBTLE_LINK_SLUGS = [
-    "r", "x", "q", "v", "k", "m", "n", "t",
-]
-
-WS_EMOJI_POOL = [
-    "😎", "🦁", "🐯", "🐺", "🦊", "🐉", "🦅", "🦉", "🦇", "🦈", "🐊", "🦂",
-    "🕷️", "🐍", "🦖", "☄️", "💥", "🔥", "🌪️", "🌊", "❄️", "💎", "👑", "🗡️",
-    "🛡️", "🎯", "🧨", "🚀",
-]
-WS_GC_EMOJI = "⚡️"
-WS_FOOTER = "\n\n\n\nScript by - ρ 𝕣 ꪜ 𝕣 अब्बू ☽"
-
-WS_UA_POOL = [
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1",
-    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (Linux; Android 12; V2148A) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (Linux; Android 13; CPH2451) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Safari/605.1.15",
-]
-
-socket.setdefaulttimeout(8)
-
-WS_ROTATE_MIN = 1800
-WS_ROTATE_MAX = 5400
-WS_HEALTH_CHECK_MIN = 300
-WS_HEALTH_CHECK_MAX = 600
-WS_WORKER_RECYCLE_SEC = 3600
-
-MIN_SAFE_ADD_COOLDOWN = 20.0
-RENAME_PER_THREAD_GAP_SEC = 4.0
-
-WS_SOCKET_POOL = 1
-
-_MWS_PARAMS = set()
-if IGRAPIWEB_AVAILABLE and make_ig_web_socket is not None:
-    try:
-        _MWS_PARAMS = set(inspect.signature(make_ig_web_socket).parameters.keys())
-    except Exception:
-        _MWS_PARAMS = set()
-
-MAX_RETRIES = 5
-
-active_tasks: dict = {}
-multi_gc_jobs: dict = {}
-group_creator_jobs: dict = {}
-ws_sessions: dict = {}
-client_cache: dict = {}
-pending_2fa: dict = {}
-tasks_lock = threading.Lock()
-ws_lock = threading.Lock()
-store_lock = threading.Lock()
-logs_lock = threading.Lock()
-PANEL_LOGS = deque(maxlen=400)
-GLOBAL_MESSAGES_SENT = 0
-BOT_START_TIME = datetime.now()
-
-_accounts_cache: Optional[dict] = None
-_template_cache: Optional[dict] = None
-
-
-def append_panel_log(source: str, message: str):
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    entry = f"[{ts}] [{source}] {message}"
-    with logs_lock:
-        PANEL_LOGS.append(entry)
-    print(entry, flush=True)
-
-
-def _handle_exit_signal(signum, frame):
-    append_panel_log("SYS", f"Received signal {signum}, exiting immediately...")
-    os._exit(0)
-
-
-signal.signal(signal.SIGTERM, _handle_exit_signal)
-signal.signal(signal.SIGINT, _handle_exit_signal)
-
-
-# ======================== AUTH HELPER ========================
-
-def verify_auth(x_panel_token: Optional[str] = None, token_query: Optional[str] = None):
-    if not PANEL_TOKEN:
-        return
-    provided = (x_panel_token or token_query or "").strip()
-    if provided != PANEL_TOKEN:
-        raise HTTPException(status_code=401, detail="Unauthorized: invalid or missing panel token")
-
-
-# ======================== PERSISTENCE ========================
-
-def load_saved_accounts() -> dict:
-    global _accounts_cache
-    if _accounts_cache is not None:
-        return dict(_accounts_cache)
-    with store_lock:
-        if _accounts_cache is not None:
-            return dict(_accounts_cache)
-        if not os.path.exists(ACCOUNTS_FILE):
-            _accounts_cache = {}
-            return {}
-        try:
-            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            _accounts_cache = data if isinstance(data, dict) else {}
-        except Exception:
-            _accounts_cache = {}
-        return dict(_accounts_cache)
-
-
-def register_saved_account(username: str, ig_user_id=None, auth_method: str = "password"):
-    global _accounts_cache
-    with store_lock:
-        accounts = {}
-        if os.path.exists(ACCOUNTS_FILE):
-            try:
-                with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                    if isinstance(loaded, dict):
-                        accounts = loaded
-            except Exception:
-                accounts = {}
-
-        prev = accounts.get(username, {})
-        accounts[username] = {
-            "username": username,
-            "ig_user_id": str(ig_user_id) if ig_user_id is not None else prev.get("ig_user_id"),
-            "auth_method": auth_method,
-            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
-            json.dump(accounts, f, indent=2)
-        _accounts_cache = dict(accounts)
-
-
-def delete_saved_account(username: str):
-    global _accounts_cache
-    with store_lock:
-        if os.path.exists(ACCOUNTS_FILE):
-            try:
-                with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                    accounts = json.load(f)
-                if isinstance(accounts, dict) and username in accounts:
-                    del accounts[username]
-                    with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
-                        json.dump(accounts, f, indent=2)
-                    _accounts_cache = dict(accounts)
-            except Exception:
-                pass
-        session_path = os.path.join(DATA_DIR, f"ig_{username}.json")
-        if os.path.exists(session_path):
-            try:
-                os.remove(session_path)
-            except Exception:
-                pass
-    client_cache.pop(username, None)
-
-
-def _read_template_payload() -> dict:
-    global _template_cache
-    if _template_cache is not None:
-        return dict(_template_cache)
-    if os.path.exists(TEMPLATE_FILE):
-        try:
-            with open(TEMPLATE_FILE, "r", encoding="utf-8") as f:
-                payload = json.load(f)
-            if isinstance(payload, dict):
-                _template_cache = dict(payload)
-                return payload
-        except Exception:
-            pass
-    _template_cache = {}
-    return {}
-
-
-def get_active_single_line_template() -> str:
-    payload = _read_template_payload()
-    tpl = payload.get("template")
-    if isinstance(tpl, str) and tpl.strip():
-        lines = [ln.strip() for ln in tpl.splitlines() if ln.strip()]
-        if lines:
-            return lines[0]
-    return DEFAULT_SINGLE_LINE_TEMPLATE
-
-
-def get_active_group_title_template() -> str:
-    payload = _read_template_payload()
-    gt = payload.get("group_title_template")
-    if isinstance(gt, str) and gt.strip():
-        return gt.strip()
-    return DEFAULT_GROUP_TITLE_TEMPLATE
-
-
-def set_active_template(tpl: str, group_title_template: Optional[str] = None):
-    global _template_cache
-    lines = [ln.strip() for ln in tpl.splitlines() if ln.strip()]
-    if not lines:
-        raise ValueError("Template cannot be empty.")
-    single_line = lines[0]
-    with store_lock:
-        existing = _read_template_payload()
-        gt = (
-            group_title_template.strip()
-            if isinstance(group_title_template, str) and group_title_template.strip()
-            else existing.get("group_title_template") or DEFAULT_GROUP_TITLE_TEMPLATE
-        )
-        new_payload = {
-            "template": single_line,
-            "group_title_template": gt,
-            "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        with open(TEMPLATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(new_payload, f, indent=2)
-        _template_cache = dict(new_payload)
-
-
-def reset_active_template():
-    global _template_cache
-    with store_lock:
-        if os.path.exists(TEMPLATE_FILE):
-            try:
-                os.remove(TEMPLATE_FILE)
-            except Exception:
-                pass
-        _template_cache = {}
-
-
-def save_ws_sessions_disk():
-    with ws_lock:
-        payload = {uid: dict(w.data) for uid, w in ws_sessions.items()}
-    with store_lock:
-        try:
-            with open(WS_SESSIONS_FILE, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2)
-        except Exception as exc:
-            append_panel_log("WS", f"Disk save error: {exc}")
-
-
-def load_ws_sessions_disk() -> dict:
-    with store_lock:
-        if not os.path.exists(WS_SESSIONS_FILE):
-            return {}
-        try:
-            with open(WS_SESSIONS_FILE, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else {}
-        except Exception:
-            return {}
-
-
-def render_single_line_with_random_emoji(base_line: str, target_name: str) -> str:
-    chosen_emoji = random.choice(EMOJI_POOL)
-    rendered = base_line.replace("{TARGET}", target_name).replace("{EMOJI}", chosen_emoji)
-    if "<😎>" in rendered:
-        return rendered.replace("<😎>", f"<{chosen_emoji}>")
-    if "-🌒-" in rendered:
-        return rendered.replace("-🌒-", f"<{chosen_emoji}>")
-    if re.search(r"![^!\s]+!\s*$", rendered):
-        return re.sub(r"![^!\s]+!(\s*)$", f"<{chosen_emoji}>\\1", rendered)
-    if re.search(r"<[^<>\s]+>\s*$", rendered):
-        return re.sub(r"<[^<>\s]+>(\s*)$", f"<{chosen_emoji}>\\1", rendered)
-    if re.search(r"-[^\s-]+-\s*$", rendered):
-        return re.sub(r"-[^\s-]+-(\s*)$", f"<{chosen_emoji}>\\1", rendered)
-    return f"{rendered} <{chosen_emoji}>"
-
-
-def format_nc_title(base_title: str) -> str:
-    cleaned = re.sub(r"\s*(?:!+\s*[^\s!<>]+\s*!+|<\s*[^\s<>]+\s*>)\s*$", "", base_title.strip()).strip()
-    if not cleaned:
-        cleaned = base_title.strip() or "GC"
-    return f"{cleaned} <{WS_GC_EMOJI}>"[:75]
-
-
-def build_expanded_message(single_line_template: str, target_name: str) -> str:
-    parts = []
-    for idx, newlines_after in enumerate(LINE_GAPS_AFTER):
-        parts.append(render_single_line_with_random_emoji(single_line_template, target_name))
-        if idx < len(LINE_GAPS_AFTER) - 1:
-            parts.append("\n" * newlines_after)
-    return "".join(parts)
-
-
-def make_subtle_z_link() -> str:
-    slug = random.choice(SUBTLE_LINK_SLUGS)
-    suffix = uuid.uuid4().hex[:3]
-    return f"https://z.in/{slug}{suffix}"
-
-
-# ======================== IG HELPERS ========================
-
-def make_ig_client() -> Client:
-    cl = Client()
-    cl.delay_range = [0, 0]
-    try:
-        if IG_APP_VERSION:
-            cl.set_app_version(IG_APP_VERSION)
-    except Exception:
-        pass
-    try:
-        if IG_USER_AGENT:
-            cl.set_user_agent(IG_USER_AGENT)
-    except Exception:
-        pass
-    if IG_VERSION_CODE:
-        try:
-            cl.version_code = IG_VERSION_CODE
-        except Exception:
-            pass
-    return cl
-
-
-def clean_session_id(raw: str) -> str:
-    val = raw.strip().strip('"').strip("'")
-    if "sessionid=" in val:
-        val = val.split("sessionid=", 1)[1].split(";", 1)[0].strip()
-    return val
-
-
-def resolve_username(client: Client, fallback: str = "") -> str:
-    if fallback:
-        return fallback.strip().lstrip("@")
-    u = getattr(client, "username", None)
-    if isinstance(u, str) and u.strip():
-        return u.strip().lstrip("@")
-    try:
-        info = client.account_info()
-        if getattr(info, "username", None):
-            return str(info.username).strip().lstrip("@")
-    except Exception:
-        pass
-    return f"user_{getattr(client, 'user_id', 'session')}"
-
-
-def save_session(client: Client, username: str, auth_method: str):
-    session_path = os.path.join(DATA_DIR, f"ig_{username}.json")
-    client.dump_settings(session_path)
-    register_saved_account(username, getattr(client, "user_id", None), auth_method=auth_method)
-    client_cache[username] = client
-
-
-def get_or_resume_client(username: str) -> Client:
-    if username in client_cache:
-        return client_cache[username]
-    session_path = os.path.join(DATA_DIR, f"ig_{username}.json")
-    if not os.path.exists(session_path):
-        raise RuntimeError(f"Saved session for @{username} not found.")
-    cl = make_ig_client()
-    cl.load_settings(session_path)
-    cl.account_info()
-    cl.dump_settings(session_path)
-    client_cache[username] = cl
-    return cl
-
-
-def list_threads(client: Client):
-    threads = client.direct_threads(amount=30)
-    out = []
-    for t in threads:
-        tid_str = str(t.id).strip()
-        if getattr(t, "thread_title", None):
-            title = str(t.thread_title)
-        elif getattr(t, "users", None):
-            names = [u.username for u in t.users if getattr(u, "username", None)]
-            title = ", ".join(names) if names else "Direct Chat"
-        else:
-            title = "Thread"
-        is_group = bool(getattr(t, "is_group", False))
-        tag = "GC" if is_group else "DM"
-        out.append({
-            "id": tid_str,
-            "is_group": is_group,
-            "title": title,
-            "label": f"[{tag}] {title[:32]}",
-        })
-    return out
-
-
-def _extract_threads_from_web_json(obj, acc: list, seen: set):
-    if isinstance(obj, dict):
-        tid = obj.get("thread_id") or obj.get("id")
-        if tid and str(tid).strip().isdigit():
-            s_tid = str(tid).strip()
-            has_thread_shape = any(
-                k in obj for k in ("thread_title", "users", "items", "last_permanent_item", "is_group")
-            )
-            if has_thread_shape and s_tid not in seen:
-                seen.add(s_tid)
-                is_group = bool(obj.get("is_group", False))
-                title = str(obj.get("thread_title") or "").strip()
-                if not title and isinstance(obj.get("users"), list):
-                    names = [
-                        str(u.get("username") or u.get("full_name") or "").strip()
-                        for u in obj["users"]
-                        if isinstance(u, dict) and (u.get("username") or u.get("full_name"))
-                    ]
-                    title = ", ".join(names) if names else ("Group Chat" if is_group else "Direct Chat")
-                if not title:
-                    title = "Group Chat" if is_group else "Direct Chat"
-                tag = "GC" if is_group else "DM"
-                acc.append({
-                    "id": s_tid,
-                    "is_group": is_group,
-                    "title": title,
-                    "label": f"[{tag}] {title[:32]}",
-                })
-        for v in obj.values():
-            _extract_threads_from_web_json(v, acc, seen)
-    elif isinstance(obj, list):
-        for item in obj:
-            _extract_threads_from_web_json(item, acc, seen)
-
-
-def fetch_threads_via_sessionid(session_id: str, ua: Optional[str] = None) -> list[dict]:
-    sid = clean_session_id(session_id)
-    if not sid:
-        raise RuntimeError("Missing session ID.")
-
-    headers = {
-        "User-Agent": ua or random.choice(WS_UA_POOL),
-        "X-IG-App-ID": "936619743392459",
-        "Accept": "application/json, text/plain, */*",
-        "Referer": "https://www.instagram.com/direct/inbox/",
-    }
-    cookies = {"sessionid": sid}
-
-    if IGRAPIWEB_AVAILABLE and make_ig_web_socket is not None:
-        sock = None
-        try:
-            sock = make_ig_web_socket(sessionid=sid, user_agent=headers["User-Agent"])
-            for method_name in ("get_inbox", "direct_threads", "fetch_threads", "list_threads"):
-                fn = getattr(sock, method_name, None)
-                if callable(fn):
-                    res = fn()
-                    found = []
-                    _extract_threads_from_web_json(res, found, set())
-                    if found:
-                        return found[:30]
-        except Exception:
-            pass
-        finally:
-            if sock is not None:
-                try:
-                    sock.disconnect()
-                except Exception:
-                    pass
-
-    last_err = None
-    for url in (
-        "https://www.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=30",
-        "https://i.instagram.com/api/v1/direct_v2/inbox/?persistentBadging=true&folder=&limit=30",
-    ):
-        try:
-            resp = requests.get(url, headers=headers, cookies=cookies, timeout=10)
-            if resp.status_code == 200:
-                data = resp.json()
-                found = []
-                _extract_threads_from_web_json(data, found, set())
-                if found:
-                    return found[:30]
-            last_err = f"HTTP {resp.status_code}"
-        except Exception as exc:
-            last_err = str(exc)[:100]
-
-    raise RuntimeError(f"Could not fetch chats from session ID ({last_err or 'empty inbox'}).")
-
-
-def parse_thread_ids(raw_ids) -> list[str]:
-    if not raw_ids:
-        return []
-    result = []
-    for item in raw_ids:
-        s = str(item).strip()
-        if s.isdigit() and s not in result:
-            result.append(s)
-    return result
-
-
-def parse_usernames(raw_usernames: Optional[list]) -> list[str]:
-    if not raw_usernames:
-        return []
-    out = []
-    for item in raw_usernames:
-        clean = str(item).strip().lstrip("@").lower()
-        if clean and clean not in out:
-            out.append(clean)
-    return out
-
-
-def resolve_usernames_to_ids(cl: Client, usernames: list[str]) -> tuple[list[int], list[str]]:
-    resolved_ids: list[int] = []
-    failed: list[str] = []
-    my_uid = int(getattr(cl, "user_id", 0) or 0)
-
-    for idx, uname in enumerate(usernames):
-        try:
-            uid_str = cl.user_id_from_username(uname)
-            uid_int = int(str(uid_str).strip())
-            if uid_int > 0 and uid_int != my_uid and uid_int not in resolved_ids:
-                resolved_ids.append(uid_int)
-        except Exception as exc:
-            failed.append(f"@{uname} ({str(exc)[:30]})")
-        if idx < len(usernames) - 1:
-            time.sleep(random.uniform(1.2, 2.5))
-
-    return resolved_ids, failed
-
-
-def resolve_single_member_id(cl: Client, raw_member: str) -> tuple[int, str]:
-    cleaned = str(raw_member or "").strip()
-    if not cleaned:
-        raise ValueError("Target user ID or @username is required.")
-
-    my_uid = int(getattr(cl, "user_id", 0) or 0)
-    if cleaned.isdigit():
-        uid_int = int(cleaned)
-        if uid_int <= 0:
-            raise ValueError("User ID must be a positive number.")
-        if uid_int == my_uid:
-            raise ValueError("Cannot add your own account ID to the group.")
-        return uid_int, str(uid_int)
-
-    uname = cleaned.lstrip("@").strip().lower()
-    if not uname:
-        raise ValueError("Invalid @username.")
-    uid_str = cl.user_id_from_username(uname)
-    uid_int = int(str(uid_str).strip())
-    if uid_int <= 0:
-        raise RuntimeError(f"Could not resolve numeric ID for @{uname}.")
-    if uid_int == my_uid:
-        raise ValueError("Cannot add your own account to the group.")
-    return uid_int, f"@{uname} ({uid_int})"
-
-
-def add_user_to_group_thread(cl: Client, tid_str: str, user_id: int) -> None:
-    tid_int = int(tid_str)
-    if hasattr(cl, "direct_thread_add_users"):
-        cl.direct_thread_add_users(tid_int, [user_id])
-        return
-    if hasattr(cl, "private_request"):
-        cl.private_request(
-            f"direct_v2/threads/{tid_int}/add_user/",
-            data={"user_ids": json.dumps([str(user_id)])},
-        )
-        return
-    raise RuntimeError("Client does not support adding users to a group thread.")
-
-
-def _find_invite_url_in_obj(obj) -> Optional[str]:
-    if obj is None:
-        return None
-    if isinstance(obj, str):
-        m = re.search(r"https?://(?:www\.)?ig\.me/j/[A-Za-z0-9_-]+/?", obj)
+GC_THREAD = "3095568340801633"
+PROXY = ""  # a public socks4 proxy RP tried 2026-11-27 was dead (connect timeouts) - cleared  # set by RP 2026-11-27. Was: optional - route this bot's web traffic via a proxy,
+                # e.g. "socks5h://127.0.0.1:40000" or
+                # "http://user:pass@host:port". Leave "" for your
+                # normal connection. A different IP is the strongest
+                # lever when Instagram rate-limits (429) your usual one.
+
+
+KNOWN_COOKIE_NAMES = ("sessionid", "ds_user_id", "csrftoken", "mid",
+                      "ig_did", "rur", "datr", "sb", "wd")
+
+
+def _cookies_from_text(text: str):
+    """Pull the known instagram cookie pairs out of a messy paste:
+    a raw Cookie header line, a full Request Headers block, a cURL
+    command, or a HAR export's name/value pairs. Returns a clean
+    "k=v; k=v" header string, or None when no sessionid is found."""
+    found = {}
+    for name, value in re.findall(
+            r'"name"\s*:\s*"([A-Za-z0-9_\-]+)"\s*,\s*"value"\s*:\s*"([^"]*)"',
+            text):
+        if name in KNOWN_COOKIE_NAMES and value:
+            found[name] = value
+    for name in KNOWN_COOKIE_NAMES:
+        if name in found:
+            continue
+        m = re.search(r"(?<![A-Za-z0-9_\-])" + name + r"\s*=\s*([^;\s\"']+)",
+                      text)
         if m:
-            return m.group(0)
-        m2 = re.search(r"https?://(?:www\.)?instagram\.com/j/[A-Za-z0-9_-]+/?", obj)
-        if m2:
-            return m2.group(0)
+            found[name] = m.group(1)
+    if not found.get("sessionid"):
         return None
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            kl = str(k).lower()
-            if ("invite" in kl or "join" in kl or "url" in kl or "link" in kl) and isinstance(v, str):
-                found = _find_invite_url_in_obj(v)
-                if found:
-                    return found
-            found = _find_invite_url_in_obj(v)
-            if found:
-                return found
-    elif isinstance(obj, (list, tuple)):
-        for item in obj:
-            found = _find_invite_url_in_obj(item)
-            if found:
-                return found
-    else:
-        d = getattr(obj, "__dict__", None)
-        if isinstance(d, dict):
-            return _find_invite_url_in_obj(d)
+    return "; ".join(f"{n}={found[n]}" for n in KNOWN_COOKIE_NAMES
+                     if n in found)
+
+
+def cookie_file_header():
+    """Bot 1's full browser cookie set from web_cookies.har /
+    web_cookies.txt next to this script, when present."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for fname in ("web_cookies.har", "web_cookies.txt"):
+        try:
+            text = open(os.path.join(here, fname),
+                        encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        header = _cookies_from_text(text)
+        if header:
+            return header
     return None
 
 
-def extract_group_invite_link(cl: Client, tid_str: str) -> dict:
-    tid_int = int(tid_str)
-    title = f"Thread {tid_str}"
-    is_group = True
+def configured_sessions() -> list[str]:
+    """Sessionids pasted into the SESSION SECTION above (cleaned).
+    A web_cookies file, when present, becomes Bot 1's login (the
+    full browser cookie set beats a bare sessionid on this stack)."""
+    out = [x.strip() for x in SESSION_IDS if isinstance(x, str) and x.strip()]
+    header = cookie_file_header()
+    if header:
+        if out:
+            out[0] = header
+        else:
+            out.append(header)
+        print("[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  SESSION] web_cookies file found - Bot 1 logs in "
+              "with the full browser cookie set from it.")
+    return out
 
-    try:
-        th = cl.direct_thread(tid_int, amount=1)
-        if getattr(th, "thread_title", None):
-            title = str(th.thread_title)
-        is_group = bool(getattr(th, "is_group", True))
-        link = _find_invite_url_in_obj(th)
-        if link:
-            return {"thread_id": tid_str, "title": title, "is_group": is_group, "invite_link": link, "status": "ok"}
-    except Exception:
-        pass
 
-    for endpoint, method in [
-        (f"direct_v2/threads/{tid_int}/get_invite_link/", "GET"),
-        (f"direct_v2/threads/{tid_int}/create_invite_link/", "POST"),
-        (f"direct_v2/threads/{tid_int}/invite_link/", "GET"),
-    ]:
+ADMINS_FILE = Path(__file__).resolve().parent / "admins.json"
+ACTIVE_GCS_FILE = Path(__file__).resolve().parent / "active_gcs.json"
+WELCOME_FILE = Path(__file__).resolve().parent / "welcome.json"
+SUDO_FILE = Path(__file__).resolve().parent / "sudo.json"
+
+DEFAULT_WELCOME = (
+    "Hey everyone! Welcome to the group 🙌\n"
+    f"I'm @{BOT_USERNAME}, the group bot run by {OWNER_NAME} "
+    f"(@{OWNER_USERNAME}).\n"
+    "Type !menu to see everything I can do. Say hi! 👋")
+
+# ALL commands are owner / bot-admin only. Normal GC members' commands
+# are ignored silently (no reply - refusal messages would spam the GC).
+# This set is kept for reference/back-compat; the gate below applies to
+# every known command, not just these.
+ADMIN_COMMANDS = {
+    "react", "unreact", "reactoff",
+    "addadmin", "addbotadmin", "removebotadmin", "removeadmin",
+    "sudo", "unsudo", "removesudo",
+    "say", "dsay", "stop", "sliderply", "slideon", "slideoff",
+    "add", "kick", "giveadmin", "gcnc", "showpfp",
+    "menu", "help", "ping", "welcome", "setwelcome", "time",
+    "coin", "shout", "admins",
+}
+# Of those, these are owner-only even for bot admins:
+OWNER_ONLY_COMMANDS = {
+    "addadmin", "addbotadmin", "removebotadmin",
+    "giveadmin", "removeadmin", "setwelcome",
+    "sudo", "unsudo", "removesudo",
+}
+
+
+MENU_TEXT = """╭━━━━━━━━━━━━━━━━━━━━━━━━━━╮
+       𖤍  ρ 𝕣 ꪜ 𝕣 अब्बू ☽ // 𝗨𝗦𝗘𝗥𝗕𝗢𝗧
+╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯
+
+[ SYSTEM INFORMATION ]
+
+  ENGINE    :: ρ 𝕣 ꪜ 𝕣 अब्बू ☽ GC
+  INSTANCE  :: @prvrkengluckyleng
+  OPERATOR  :: ρ 𝕣 ꪜ 𝕣 अब्बू ☽
+  STATUS    :: OPERATIONAL
+  ACCESS    :: RESTRICTED
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+[ 01 ]  REACTION ENGINE
+
+  !react <emoji> @user
+  └─ Monitor user messages & react
+
+  !unreact @user
+  └─ Terminate reaction monitoring
+
+  !reactoff [@user]
+  └─ Disable reaction processes
+
+[ 02 ]  MESSAGE ENGINE
+
+  !say <text>
+  └─ Execute single message
+
+  !dsay <text>
+  └─ Execute repeated messages [MAX: 1000]
+     Every bot sends, sliding on new msgs
+
+  !stop
+  └─ Terminate active execution
+
+  !sliderply <text>
+  └─ Slide-reply <text> on EVERY message
+     from every bot, instantly
+     !sliderply off - stop it
+
+  !slideon @user <msg>
+  └─ Slide <msg> on EVERY message from
+     that one user only
+     !slideoff @user - stop it
+
+[ 03 ]  GROUP CONTROL
+
+  !add @user
+  └─ Add member to current group
+
+  !kick @user
+  └─ Remove member from current group
+
+  !giveadmin @user
+  └─ Assign group administrator [OWNER]
+
+  !removeadmin @user
+  └─ Revoke group administrator [OWNER]
+
+[ 04 ]  ACCESS CONTROL
+
+  !addadmin @user
+  └─ Authorize bot administrator [OWNER]
+
+  !removebotadmin @user
+  └─ Revoke bot administrator [OWNER]
+
+  !sudo @user
+  └─ Grant sudo access [OWNER]
+     (use bot commands, not an admin)
+
+  !unsudo @user
+  └─ Revoke sudo access [OWNER]
+
+  !admins
+  └─ Retrieve administrator registry
+
+[ 05 ]  UTILITY MODULES
+
+  !coin
+  └─ Binary random output
+
+  !shout <text>
+  └─ Convert string to uppercase
+
+[ 06 ]  SYSTEM COMMANDS
+
+  !menu / !help
+  └─ Display command directory
+
+  !ping
+  └─ Every bot reports its speed (ms)
+
+  !welcome
+  └─ Display group welcome message
+
+  !time
+  └─ Retrieve local timestamp [IST]
+
+[ 07 ]  CUSTOMIZATION
+
+  !welcome <text>
+  └─ Send welcome with your own text
+
+  !setwelcome <text>
+  └─ Set default welcome message [OWNER]
+
+  !gcnc <name>
+  └─ Change group name
+
+  !showpfp @user
+  └─ Fetch user profile photo & send here
+
+[ 08 ]  MULTI-BOT SYSTEM
+
+  !addbot <sessionid>
+  └─ Add bot instance [OWNER] - Bot 2, 3, 4...
+     Full authority; Bot 1 shows the menu
+
+  !bots
+  └─ List active bot instances
+
+  !removebot <number>
+  └─ Terminate bot instance [OWNER]
+
+  !ingc <GC link>
+  └─ Activate that GC for ALL bots [OWNER]
+
+[ 09 ]  MULTI-GC
+
+  !active
+  └─ Activate the bot in this GC
+
+  !deactive
+  └─ Deactivate the bot in this GC
+
+  !gcs
+  └─ List all active GCs
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ρ 𝕣 ꪜ 𝕣 अब्बू ☽ // PRIVATE INSTANCE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━"""
+
+
+# --------------------------------------------------------------------------
+# Small helpers
+# --------------------------------------------------------------------------
+
+def clean_username(name: str) -> str:
+    """Normalise a username: strip whitespace/@ and lower-case it."""
+    return name.strip().lstrip("@").lower()
+
+
+def send(text: str) -> dict:
+    return {"type": "send", "text": text}
+
+
+# --------------------------------------------------------------------------
+# Engine
+# --------------------------------------------------------------------------
+
+class GCState:
+    """Per-GC chat state (Multi-GC, RP 2026-11-28): everything that
+    must NEVER leak across group chats - !react / !slideon targets,
+    the !dsay run, the !sliderply text and its relay chain. Admins,
+    sudoers and the custom welcome stay GLOBAL on the engine."""
+
+    def __init__(self, thread_id: int = 0):
+        self.thread_id = int(thread_id)
+        # username -> emoji : every message from that user gets this reaction
+        self.react_targets: dict[str, str] = {}
+        # !slideon locks: username -> text slid on EVERY message
+        self.slide_targets: dict[str, str] = {}
+        # Who SET each setting (RP fix): only that person (or the bot
+        # owner) may switch it off. target -> setter username.
+        self.slide_owners: dict[str, str] = {}
+        self.react_owners: dict[str, str] = {}
+        self.slider_owner: str | None = None
+        self.dsay_owner: str | None = None
+        # task_id -> repeat-task dict for THIS GC's !dsay runs
+        self.active_tasks: dict[int, dict] = {}
+        self.dsay_run_id = 0
+        self.dsay_text: str | None = None
+        # !sliderply text + relay chain for THIS GC
+        self.slider_text: str | None = None
+        self.chain_item_id: str | None = None
+        self.chain_context: str | None = None
+        self.chain_head_ts = 0.0
+        self.chain_ids: set[str] = set()
+        self.chain_noted: set[str] = set()
+        self.chain_lock = threading.Lock()
+
+
+class UserbotEngine:
+    """The command engine. Feed it messages, get back action dicts."""
+
+    def __init__(self, admins_path: Path | None = None, rng: random.Random | None = None,
+                 welcome_path: Path | None = None, sudo_path: Path | None = None):
+        self.admins_path = Path(admins_path) if admins_path else ADMINS_FILE
+        self.welcome_path = Path(welcome_path) if welcome_path else WELCOME_FILE
+        self.sudo_path = Path(sudo_path) if sudo_path else SUDO_FILE
+        self.rng = rng or random.Random()
+        self.admins: set[str] = self._load_admins()
+        # Sudo users (RP, 2026-11-18): people the OWNER grants bot
+        # access with !sudo @user. They can use the bot's commands like
+        # admins, but owner-only commands stay owner-only, and they are
+        # not bot admins (separate list, sudo.json).
+        self.sudoers: set[str] = self._load_sudo()
+        self.custom_welcome: str | None = self._load_welcome()
+        self._next_task_id = 1
+        # !dsay run ids come from one engine-wide sequence so a run id
+        # is unique across GCs (runner loops key on it).
+        self._dsay_seq = 0
+        # Multi-GC: chat state lives in per-GC GCState objects, keyed
+        # by thread_id. The DEFAULT state (key = _default_tid) backs
+        # the legacy attribute surface below (engine.slider_text etc.)
+        # and any message that arrives without a thread_id.
+        self._gc_states: dict[int, GCState] = {}
+        self._default_tid = 0
+        self._chain_lock = threading.Lock()  # legacy alias guard
+
+    # -- per-GC state -----------------------------------------------------
+
+    def gc_state(self, thread_id=None) -> GCState:
+        """The GCState for a thread (created on first use). No
+        thread_id -> the default GC (the fleet's seed GC once a
+        runner has bound it, else key 0)."""
+        key = self._default_tid if thread_id is None else int(thread_id)
+        state = self._gc_states.get(key)
+        if state is None:
+            state = self._gc_states[key] = GCState(key)
+        return state
+
+    def bind_default_thread(self, thread_id: int) -> None:
+        """Runners call this with their seed thread so thread-less
+        engine calls (and the legacy attributes) act on that GC."""
+        self._default_tid = int(thread_id)
+
+    # Legacy single-GC attribute surface -> the default GC's state.
+    @property
+    def react_targets(self): return self.gc_state().react_targets
+
+    @property
+    def slide_targets(self): return self.gc_state().slide_targets
+
+    @property
+    def active_tasks(self): return self.gc_state().active_tasks
+
+    @property
+    def dsay_run_id(self): return self.gc_state().dsay_run_id
+
+    @dsay_run_id.setter
+    def dsay_run_id(self, v): self.gc_state().dsay_run_id = v
+
+    @property
+    def dsay_text(self): return self.gc_state().dsay_text
+
+    @dsay_text.setter
+    def dsay_text(self, v): self.gc_state().dsay_text = v
+
+    @property
+    def slider_text(self): return self.gc_state().slider_text
+
+    @slider_text.setter
+    def slider_text(self, v): self.gc_state().slider_text = v
+
+    @property
+    def chain_item_id(self): return self.gc_state().chain_item_id
+
+    @chain_item_id.setter
+    def chain_item_id(self, v): self.gc_state().chain_item_id = v
+
+    @property
+    def chain_context(self): return self.gc_state().chain_context
+
+    @chain_context.setter
+    def chain_context(self, v): self.gc_state().chain_context = v
+
+    @property
+    def chain_head_ts(self): return self.gc_state().chain_head_ts
+
+    @chain_head_ts.setter
+    def chain_head_ts(self, v): self.gc_state().chain_head_ts = v
+
+    @property
+    def chain_ids(self): return self.gc_state().chain_ids
+
+    @property
+    def chain_noted(self): return self.gc_state().chain_noted
+
+    # -- custom welcome persistence ----------------------------------------
+
+    def _load_welcome(self) -> str | None:
         try:
-            if hasattr(cl, "private_request"):
-                data = (
-                    cl.private_request(endpoint, data={})
-                    if method == "POST"
-                    else cl.private_request(endpoint)
-                )
-                link = _find_invite_url_in_obj(data)
-                if link:
-                    return {
-                        "thread_id": tid_str,
-                        "title": title,
-                        "is_group": is_group,
-                        "invite_link": link,
-                        "status": "ok",
-                    }
+            data = json.loads(self.welcome_path.read_text(encoding="utf-8"))
+            text = str(data.get("welcome", "")).strip()
+            return text or None
         except Exception:
-            continue
+            return None
 
-    return {
-        "thread_id": tid_str,
-        "title": title,
-        "is_group": is_group,
-        "invite_link": None,
-        "status": "unavailable (enable invite link on mobile or verify group admin rights)",
-    }
-
-
-def _create_single_group(cl: Client, title: str, member_user_ids: list[int], send_ping: bool) -> str:
-    my_uid = int(getattr(cl, "user_id", 0) or 0)
-    participants = [uid for uid in member_user_ids if uid and uid != my_uid]
-    if len(participants) < 2:
-        raise RuntimeError("Instagram requires at least 2 valid other usernames to create a group thread.")
-    if my_uid and my_uid not in participants:
-        participants.insert(0, my_uid)
-
-    created = cl.direct_thread_create(participants, title=title[:75])
-    if hasattr(created, "id"):
-        tid_str = str(created.id).strip()
-    elif isinstance(created, dict) and created.get("thread_id"):
-        tid_str = str(created["thread_id"]).strip()
-    else:
-        tid_str = str(created).strip()
-
-    if send_ping and tid_str.isdigit():
+    def _save_welcome(self) -> None:
         try:
-            cl.direct_send(title[:75] or "✨", thread_ids=[int(tid_str)])
+            self.welcome_path.write_text(
+                json.dumps({"welcome": self.custom_welcome or ""}, indent=2),
+                encoding="utf-8")
         except Exception:
-            pass
-    return tid_str
+            pass  # persistence is best-effort, same as admins
 
+    def welcome_text(self) -> str:
+        return self.custom_welcome or DEFAULT_WELCOME
 
-# ======================== WEBSOCKET MULTI-SENDER (igrapiweb) ========================
+    # -- admin list persistence -------------------------------------------
 
-def clamp_socket_pool(n: int) -> int:
-    return max(1, min(10, int(n)))
-
-
-def _apply_sock_timeout(ws_obj, sec: float = 8.0):
-    try:
-        for attr in ("sock", "_sock", "ws", "_ws", "socket", "_socket", "conn", "_conn"):
-            inner = getattr(ws_obj, attr, None)
-            if inner is not None:
-                if hasattr(inner, "settimeout"):
-                    inner.settimeout(sec)
-                sub = getattr(inner, "sock", None)
-                if sub is not None and hasattr(sub, "settimeout"):
-                    sub.settimeout(sec)
-    except Exception:
-        pass
-
-
-class WsSessionWorker:
-    def __init__(self, data: dict):
-        self.data = data
-        self.stop_event = threading.Event()
-        self.msg_thread = None
-        self.rename_thread = None
-        self.rotate_thread = None
-        self.health_thread = None
-        self.recycle_thread = None
-        self.listen_threads = []
-        self._listen_lock = threading.Lock()
-        self._recycle_lock = threading.Lock()
-        self._executor = None
-        self.pool_size = clamp_socket_pool(self.data.get("socket_pool", WS_SOCKET_POOL))
-        self.data["socket_pool"] = self.pool_size
-        self.sockets = []
-        self.socket_locks = []
-        self._pool_lock = threading.Lock()
-        self._rr_idx = 0
-        self._rr_lock = threading.Lock()
-        self._inflight = 0
-        self._inflight_lock = threading.Lock()
-
-        if "ua" not in self.data or not self.data["ua"]:
-            self.data["ua"] = random.choice(WS_UA_POOL)
-
-        if "device_id" not in self.data or not self.data["device_id"]:
-            seed = self.data.get("session_name", self.data["session_id"][:16])
-            self.data["device_id"] = hashlib.md5(seed.encode(), usedforsecurity=False).hexdigest()
-        self._device_id = self.data["device_id"]
-
-        self.stats = {
-            "sent": 0,
-            "failed": 0,
-            "renames": 0,
-            "recycles": 0,
-            "start_time": None,
-            "status": "stopped",
-            "last_error": None,
-            "session_status": None,
-            "session_error": None,
-        }
-        self._stats_lock = threading.Lock()
-
-    def build_message(self) -> str:
-        subtle_link = make_subtle_z_link()
-        emoji = random.choice(WS_EMOJI_POOL)
-        line = f"{self.data['msg_text']} <{emoji}>"
-        body = ("\n" * 5).join([line] * random.randint(12, 18))
-        return f"{subtle_link}\n\n{body}{WS_FOOTER}"
-
-    def build_gc_name(self) -> str:
-        return format_nc_title(self.data["gc_name_text"])
-
-    def _make_factory_kwargs(self) -> dict:
-        base = {"sessionid": self.data["session_id"], "user_agent": self.data["ua"]}
-        if "device_id" in _MWS_PARAMS:
-            base["device_id"] = self._device_id
-        elif "device" in _MWS_PARAMS:
-            base["device"] = self._device_id
-        elif "device_dict" in _MWS_PARAMS:
-            base["device_dict"] = self._device_id
-        return base
-
-    def _connect(self, label: str, max_retries: int = 2, retry_delay: float = 1.5):
-        if not IGRAPIWEB_AVAILABLE or make_ig_web_socket is None:
-            raise RuntimeError("igrapiweb is not installed in this environment.")
-        err = None
-        base_kwargs = self._make_factory_kwargs()
-        for attempt in range(max_retries):
-            if self.stop_event.is_set():
-                raise RuntimeError("stopped")
-            for mode in ("dgw", "iris"):
-                try:
-                    try:
-                        s = make_ig_web_socket(**base_kwargs)
-                    except TypeError:
-                        s = make_ig_web_socket(
-                            sessionid=self.data["session_id"],
-                            user_agent=self.data["ua"],
-                        )
-                    s.connect(dm_receive=mode)
-                    _apply_sock_timeout(s, 8.0)
-                    lt = threading.Thread(target=self._listen_loop, args=(s,), daemon=True)
-                    lt.start()
-                    with self._listen_lock:
-                        self.listen_threads = [t for t in self.listen_threads if t.is_alive()]
-                        self.listen_threads.append(lt)
-                    return s
-                except Exception as exc:
-                    err = exc
-                    if "connack" in str(exc).lower():
-                        append_panel_log(f"WS:{self.data.get('session_name', '?')}", f"connack on {mode} ({label})")
-                        time.sleep(retry_delay)
-                        continue
-            if attempt < max_retries - 1:
-                time.sleep(retry_delay)
-        raise RuntimeError(f"{label}: {err}")
-
-    def _listen_loop(self, sock):
+    def _load_admins(self) -> set[str]:
+        admins = {OWNER_USERNAME}
         try:
-            sock.listen()
-        except Exception as exc:
-            append_panel_log(f"WS:{self.data.get('session_name', '?')}", f"listen error: {str(exc)[:100]}")
+            data = json.loads(self.admins_path.read_text(encoding="utf-8"))
+            for name in data.get("admins", []):
+                admins.add(clean_username(name))
+        except (FileNotFoundError, json.JSONDecodeError, AttributeError):
+            pass  # no file yet / bad file -> just the owner
+        return admins
 
-    def _seed_pool(self) -> int:
-        n = clamp_socket_pool(self.data.get("socket_pool", self.pool_size))
-        with self._pool_lock:
-            self.pool_size = n
-            self.data["socket_pool"] = n
-            self.sockets = [None] * n
-            self.socket_locks = [threading.Lock() for _ in range(n)]
-        ok = 0
-        last_err = None
-        for i in range(n):
-            try:
-                s = self._connect(f"pool{i}", max_retries=2, retry_delay=1.5)
-                with self._pool_lock:
-                    if i < len(self.sockets):
-                        with self.socket_locks[i]:
-                            self.sockets[i] = s
-                        ok += 1
-                    else:
-                        s.disconnect()
-            except Exception as exc:
-                last_err = str(exc)[:100]
-            if i < n - 1:
-                time.sleep(0.8)
-        if ok == 0:
-            raise RuntimeError(last_err or "no sockets connected")
-        return ok
+    def _save_admins(self) -> None:
+        payload = {"owner": OWNER_USERNAME, "admins": sorted(self.admins)}
+        self.admins_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    def set_socket_pool_size(self, new_count: int) -> int:
-        target = clamp_socket_pool(new_count)
-        extra_socks = []
-        with self._pool_lock:
-            self.data["socket_pool"] = target
-            self.pool_size = target
-            if not self.sockets:
-                return target
+    # -- sudo list persistence ------------------------------------------------
 
-            current = len(self.sockets)
-            if target == current:
-                return target
+    def _load_sudo(self) -> set[str]:
+        sudoers: set[str] = set()
+        try:
+            data = json.loads(self.sudo_path.read_text(encoding="utf-8"))
+            for name in data.get("sudo", []):
+                sudoers.add(clean_username(name))
+        except (FileNotFoundError, json.JSONDecodeError, AttributeError):
+            pass  # no file yet / bad file -> nobody
+        return sudoers
 
-            if target < current:
-                extra_socks = self.sockets[target:]
-                self.sockets = self.sockets[:target]
-                self.socket_locks = self.socket_locks[:target]
-            else:
-                add_n = target - current
-                self.sockets.extend([None] * add_n)
-                self.socket_locks.extend(threading.Lock() for _ in range(add_n))
-                if not self.stop_event.is_set() and self.stats.get("status") == "live":
-                    threading.Thread(
-                        target=self._grow_pool_slots,
-                        args=(current, target),
-                        daemon=True,
-                    ).start()
-        for s in extra_socks:
-            if s:
-                try:
-                    s.disconnect()
-                except Exception:
-                    pass
+    def _save_sudo(self) -> None:
+        payload = {"owner": OWNER_USERNAME, "sudo": sorted(self.sudoers)}
+        self.sudo_path.write_text(json.dumps(payload, indent=2),
+                                  encoding="utf-8")
+
+    def is_owner(self, sender: str) -> bool:
+        return clean_username(sender) == OWNER_USERNAME
+
+    def is_admin(self, sender: str) -> bool:
+        return clean_username(sender) in self.admins
+
+    def is_sudo(self, sender: str) -> bool:
+        return clean_username(sender) in self.sudoers
+
+    def may_override(self, sender: str, setter: str | None) -> bool:
+        """May `sender` turn off a setting that `setter` turned on?
+        Owner always; otherwise only the setter. A locked/reacted
+        user can never free themselves, and one admin/sudo can't
+        undo another's setting."""
+        sender = clean_username(sender)
+        return self.is_owner(sender) or (setter is not None
+                                         and sender == setter)
+
+    def can_use(self, sender: str) -> bool:
+        """Who may use bot commands at all: owner, bot admins, sudo users."""
+        return self.is_admin(sender) or self.is_sudo(sender)
+
+    # -- main entry point ---------------------------------------------------
+
+    def process_message(self, message: dict) -> list[dict]:
+        """Process one incoming message {"sender","text"} -> list of actions.
+        An optional "thread_id" selects the GC whose isolated state
+        (react/slide targets, dsay, slider) the message acts on."""
+        sender = clean_username(str(message.get("sender", "")))
+        text = str(message.get("text", "")).strip()
+        gc = self.gc_state(message.get("thread_id"))
+        actions: list[dict] = []
+
+        # Reaction toggle: EVERY later message from a targeted user gets a
+        # reaction action (including, for simplicity, their commands).
+        if sender in gc.react_targets:
+            actions.append({
+                "type": "reaction",
+                "emoji": gc.react_targets[sender],
+                "target_sender": sender,
+            })
+
+        # Slide lock: EVERY message from a !slideon target gets the
+        # locked text slid (reply-quoted) onto it.
+        if sender in gc.slide_targets:
+            actions.append({
+                "type": "slide_lock",
+                "text": gc.slide_targets[sender],
+                "target_sender": sender,
+            })
+
+        if not text.startswith("!"):
+            return actions  # ordinary chat message: reaction (if any) only
+
+        parts = text[1:].split(maxsplit=1)
+        command = parts[0].lower() if parts and parts[0] else ""
+        args = parts[1].strip() if len(parts) > 1 else ""
+
+        handler = getattr(self, f"cmd_{command}", None) if command.isalnum() else None
+        if handler is None:
+            actions.append(send(f"Unknown command: !{command} — try !menu"))
+            return actions
+
+        # Permission gate: EVERY command is owner / bot-admin only.
+        # Non-admin commands are ignored silently (returning only any
+        # reaction already queued) - replying to every member's command
+        # would spam the GC, and this bot is the admin's tool, not a
+        # public toy.
+        if not self.can_use(sender):
+            return actions
+        if command in OWNER_ONLY_COMMANDS and not self.is_owner(sender):
+            return actions  # owner-only: also silent for plain admins
+
+        actions.extend(handler(sender, args, gc))
+        return actions
+
+    # Convenience alias matching the {"sender","text"} wording of the spec.
+    def handle(self, sender: str, text: str) -> list[dict]:
+        return self.process_message({"sender": sender, "text": text})
+
+    # -- General commands ---------------------------------------------------
+
+    def cmd_menu(self, sender: str, args: str, gc=None) -> list[dict]:
+        return [send(MENU_TEXT)]
+
+    cmd_help = cmd_menu
+
+    def cmd_ping(self, sender: str, args: str, gc=None) -> list[dict]:
+        # !ping -> every bot answers with its OWN speed line
+        # ("bot 1 - 13244ms"): the runner turns this into a per-bot
+        # report from its last thread-fetch round trip.
+        return [{"type": "ping_report"}]
+
+    def cmd_welcome(self, sender: str, args: str, gc=None) -> list[dict]:
+        # !welcome <text>  -> the bot sends YOUR text as the welcome, verbatim
+        #                     (e.g. "!welcome agya sher" sends "agya sher")
+        # !welcome         -> the saved custom welcome, or the built-in one
+        text = (args or "").strip()
+        if text:
+            return [send(text)]
+        return [send(self.welcome_text())]
+
+    def cmd_setwelcome(self, sender: str, args: str, gc=None) -> list[dict]:
+        text = (args or "").strip()
+        if not text:
+            return [send("Current welcome msg:\n" + self.welcome_text()
+                         + "\n\nSet your own: !setwelcome <your text>")]
+        if text.lower() == "reset":
+            self.custom_welcome = None
+            self._save_welcome()
+            return [send("✅ Welcome msg reset to the default one.")]
+        self.custom_welcome = text
+        self._save_welcome()
+        return [send(f"✅ Your welcome msg is set. !welcome will now send:\n{text}")]
+
+    def cmd_time(self, sender: str, args: str, gc=None) -> list[dict]:
+        now = datetime.now(TZ).strftime("%d %b %Y, %I:%M %p %Z")
+        return [send(f"🕒 {now}")]
+
+    # -- Admin commands -----------------------------------------------------
+
+    def cmd_react(self, sender: str, args: str, gc=None) -> list[dict]:
+        # Expected: !react <emoji> @username
+        tokens = args.split()
+        if len(tokens) < 2:
+            return [send("Usage: !react <emoji> @username  e.g. !react 😂 @someone")]
+        emoji, target = tokens[0], clean_username(tokens[-1])
+        if not target:
+            return [send("Usage: !react <emoji> @username")]
+        gc = gc or self.gc_state()
+        gc.react_targets[target] = emoji
+        gc.react_owners[target] = clean_username(sender)
+        return [send(f"Reaction ON: I'll react {emoji} to every message from @{target} ✅")]
+
+    def cmd_unreact(self, sender: str, args: str, gc=None) -> list[dict]:
+        gc = gc or self.gc_state()
+        target = clean_username(args.split()[-1]) if args.split() else ""
+        if target and target in gc.react_targets:
+            if not self.may_override(sender, gc.react_owners.get(target)):
+                return [send(f"🔒 Reaction on @{target} was set by "
+                             f"@{gc.react_owners.get(target, 'owner')} - "
+                             "only they or the owner can turn it off.")]
+            del gc.react_targets[target]
+            gc.react_owners.pop(target, None)
+            return [send(f"Reaction OFF for @{target} ✅")]
+        return [send(f"I wasn't reacting to @{target}." if target
+                     else "Usage: !unreact @username")]
+
+    def cmd_reactoff(self, sender: str, args: str, gc=None) -> list[dict]:
+        tokens = args.split()
+        if tokens:  # !reactoff @user behaves like !unreact @user
+            return self.cmd_unreact(sender, args, gc)
+        gc = gc or self.gc_state()
+        if self.is_owner(sender):
+            gc.react_targets.clear()
+            gc.react_owners.clear()
+            return [send("All reactions OFF ✅")]
+        mine = [t for t in gc.react_targets
+                if gc.react_owners.get(t) == clean_username(sender)]
+        for t in mine:
+            del gc.react_targets[t]
+            gc.react_owners.pop(t, None)
+        return [send("Your reactions are OFF ✅" if mine
+                     else "You have no reactions running.")]
+
+    def cmd_slideon(self, sender: str, args: str, gc=None) -> list[dict]:
+        # !slideon @username <msg> - slide <msg> on EVERY message that
+        # user sends, until !slideoff. Username first, then the text.
+        tokens = args.split(maxsplit=1)
+        if len(tokens) < 2:
+            return [send("Usage: !slideon @username <message>  "
+                         "e.g. !slideon @someone sher")]
+        target = clean_username(tokens[0])
+        msg = tokens[1].strip()
+        if not target or not msg:
+            return [send("Usage: !slideon @username <message>")]
+        gc = gc or self.gc_state()
+        gc.slide_targets[target] = msg
+        gc.slide_owners[target] = clean_username(sender)
+        return [send(f"🔒 Slide lock ON: every message from @{target} "
+                     f"gets a slide: {msg}")]
+
+    def cmd_slideoff(self, sender: str, args: str, gc=None) -> list[dict]:
+        # !slideoff @username - stop one lock; bare !slideoff stops all.
+        target = clean_username(args.split()[-1]) if args.split() else ""
+        gc = gc or self.gc_state()
+        if not target:
+            if self.is_owner(sender):
+                gc.slide_targets.clear()
+                gc.slide_owners.clear()
+                return [send("All slide locks OFF ✅")]
+            mine = [t for t in gc.slide_targets
+                    if gc.slide_owners.get(t) == clean_username(sender)]
+            for t in mine:
+                del gc.slide_targets[t]
+                gc.slide_owners.pop(t, None)
+            return [send("Your slide locks are OFF ✅" if mine
+                         else "You have no slide locks running.")]
+        if target in gc.slide_targets:
+            if not self.may_override(sender, gc.slide_owners.get(target)):
+                return [send(f"🔒 Slide lock on @{target} was set by "
+                             f"@{gc.slide_owners.get(target, 'owner')} - "
+                             "only they or the owner can turn it off.")]
+            del gc.slide_targets[target]
+            gc.slide_owners.pop(target, None)
+            return [send(f"Slide lock OFF for @{target} ✅")]
+        return [send(f"No slide lock on @{target}.")]
+
+    def cmd_addadmin(self, sender: str, args: str, gc=None) -> list[dict]:
+        # NOTE: grants BOT admin only (this bot's admin list, admins.json).
+        # It does NOT promote anyone to Instagram GC admin - that is a
+        # manual Instagram UI action and is not automated here.
+        target = clean_username(args.split()[-1]) if args.split() else ""
+        if not target:
+            return [send("Usage: !addadmin @username")]
+        self.admins.add(target)
+        self._save_admins()
+        return [send(f"✅ @{target} is now a BOT admin. "
+                     f"(Bot admin only - not an Instagram GC admin.)")]
+
+    def cmd_removebotadmin(self, sender: str, args: str, gc=None) -> list[dict]:
+        target = clean_username(args.split()[-1]) if args.split() else ""
+        if not target:
+            return [send("Usage: !removebotadmin @username")]
+        if target == OWNER_USERNAME:
+            return [send(f"@{OWNER_USERNAME} is the owner and can't be removed 👑")]
+        if target in self.admins:
+            self.admins.discard(target)
+            self._save_admins()
+            return [send(f"✅ @{target} removed from bot admins.")]
+        return [send(f"@{target} isn't a bot admin.")]
+
+    cmd_addbotadmin = cmd_addadmin
+
+    # -- GC management (executed by the live transport; the engine only
+    #    decides + emits the action). The bot itself must be a GC admin
+    #    for kick / giveadmin / removeadmin to actually work on
+    #    Instagram - if it isn't, the transport reports the failure.
+
+    def _gc_target(self, args: str, usage: str):
+        target = clean_username(args.split()[-1]) if args.split() else ""
         return target
 
-    def _grow_pool_slots(self, start_idx: int, end_idx: int):
-        for i in range(start_idx, end_idx):
-            if self.stop_event.is_set():
-                break
-            try:
-                s = self._connect(f"grow{i}", max_retries=2, retry_delay=1.5)
-                with self._pool_lock:
-                    if i < len(self.sockets):
-                        with self.socket_locks[i]:
-                            old = self.sockets[i]
-                            self.sockets[i] = s
-                        if old:
-                            try:
-                                old.disconnect()
-                            except Exception:
-                                pass
-                    else:
-                        s.disconnect()
-            except Exception as exc:
-                with self._stats_lock:
-                    self.stats["last_error"] = f"grow@{i}: {str(exc)[:80]}"
-            if i < end_idx - 1:
-                time.sleep(0.8)
+    def cmd_add(self, sender: str, args: str, gc=None) -> list[dict]:
+        target = self._gc_target(args, "!add")
+        if not target:
+            return [send("Usage: !add @username")]
+        return [{"type": "thread_add_user", "username": target}]
 
-    def start(self):
-        with self._stats_lock:
-            if self.stats["status"] in ("live", "starting", "stopping"):
-                return False, "Already running or stopping"
-            self.stats["status"] = "starting"
-            self.stats["last_error"] = None
+    def cmd_kick(self, sender: str, args: str, gc=None) -> list[dict]:
+        target = self._gc_target(args, "!kick")
+        if not target:
+            return [send("Usage: !kick @username")]
+        if target in (OWNER_USERNAME, BOT_USERNAME):
+            return [send(f"Can't kick @{target} - owner/bot are protected 👑")]
+        return [{"type": "thread_remove_user", "username": target}]
 
-        for old_t in (self.msg_thread, self.rename_thread, self.rotate_thread, self.health_thread, self.recycle_thread):
-            if old_t and old_t.is_alive():
-                old_t.join(timeout=2)
+    def cmd_giveadmin(self, sender: str, args: str, gc=None) -> list[dict]:
+        target = self._gc_target(args, "!giveadmin")
+        if not target:
+            return [send("Usage: !giveadmin @username")]
+        return [{"type": "thread_promote_admin", "username": target}]
 
-        with self._listen_lock:
-            self.listen_threads = [t for t in self.listen_threads if t.is_alive()]
+    def cmd_removeadmin(self, sender: str, args: str, gc=None) -> list[dict]:
+        # GC admin demotion (pair of !giveadmin). BOT-admin removal moved
+        # to !removebotadmin - see the menu.
+        target = self._gc_target(args, "!removeadmin")
+        if not target:
+            return [send("Usage: !removeadmin @username")]
+        if target == OWNER_USERNAME:
+            return [send(f"@{OWNER_USERNAME} is the owner - can't demote 👑")]
+        return [{"type": "thread_demote_admin", "username": target}]
 
+    def cmd_gcnc(self, sender: str, args: str, gc=None) -> list[dict]:
+        # !gcnc <new name> - rename the group chat.
+        title = (args or "").strip()
+        if not title:
+            return [send("Usage: !gcnc <new group name>")]
+        return [{"type": "thread_update_title", "title": title}]
+
+    def cmd_showpfp(self, sender: str, args: str, gc=None) -> list[dict]:
+        # !showpfp @user - fetch that user's profile photo live and send
+        # it into the GC (executed by the runner).
+        target = clean_username(args.split()[-1]) if args.split() else ""
+        if not target:
+            return [send("Usage: !showpfp @username")]
+        return [{"type": "send_user_pfp", "username": target}]
+
+    def cmd_admins(self, sender: str, args: str, gc=None) -> list[dict]:
+        listing = ", ".join(f"@{a}" for a in sorted(self.admins))
+        text = f"👑 Bot admins (owner: {OWNER_NAME}): {listing}"
+        if self.sudoers:
+            sudo = ", ".join(f"@{a}" for a in sorted(self.sudoers))
+            text += f"\n🛡️ Sudo users: {sudo}"
+        return [send(text)]
+
+    # -- slider relay state helpers ------------------------------------
+
+    def note_chain_item(self, thread_id, item_id: str, context, ts_ms: float) -> None:
+        """A poll saw a fresh slideable (non-command) message: move
+        THAT GC's chain head to it - once per id, and never backwards
+        to something much older than the current head."""
+        if not item_id:
+            return
+        gc = self.gc_state(thread_id)
+        with gc.chain_lock:
+            if item_id in gc.chain_ids or item_id in gc.chain_noted:
+                return
+            if ts_ms and gc.chain_head_ts and ts_ms < gc.chain_head_ts - 5000:
+                return
+            gc.chain_noted.add(item_id)
+            if len(gc.chain_noted) > 2000:
+                for key in list(gc.chain_noted)[:1000]:
+                    gc.chain_noted.discard(key)
+            gc.chain_item_id = item_id
+            gc.chain_context = context or None
+            if ts_ms:
+                gc.chain_head_ts = ts_ms
+
+    def seed_chain_item(self, thread_id, item_id: str, context, ts_ms: float) -> None:
+        """Self-start: set THAT GC's head only when its relay has none."""
+        gc = self.gc_state(thread_id)
+        with gc.chain_lock:
+            if gc.chain_item_id or not item_id:
+                return
+            gc.chain_item_id = item_id
+            gc.chain_context = context or None
+            if ts_ms:
+                gc.chain_head_ts = ts_ms
+
+    def chain_advance(self, thread_id, new_id, new_context) -> None:
+        """A hop landed in a GC: the new slide becomes THAT GC's
+        shared head - every bot's next hop there targets it."""
+        gc = self.gc_state(thread_id)
+        with gc.chain_lock:
+            if new_id:
+                gc.chain_ids.add(str(new_id))
+                if len(gc.chain_ids) > 2000:
+                    for key in list(gc.chain_ids)[:1000]:
+                        gc.chain_ids.discard(key)
+                gc.chain_item_id = str(new_id)
+                gc.chain_context = new_context or None
+                gc.chain_head_ts = time.time() * 1000
+
+    def cmd_sudo(self, sender: str, args: str, gc=None) -> list[dict]:
+        # !sudo @user (owner-only): grant bot access without making the
+        # person a bot admin. They can use commands; owner-only
+        # commands (including !sudo itself) stay owner-only.
+        target = self._gc_target(args, "!sudo")
+        if not target:
+            return [send("Usage: !sudo @username")]
+        if target == OWNER_USERNAME:
+            return [send(f"@{OWNER_USERNAME} is the owner - already has "
+                         "full access 👑")]
+        if target in self.admins:
+            return [send(f"@{target} is already a bot admin - full "
+                         "access already ✅")]
+        self.sudoers.add(target)
+        self._save_sudo()
+        return [send(f"🛡️ @{target} now has SUDO access: they can use "
+                     "the bot's commands (owner-only commands stay "
+                     "owner-only).")]
+
+    def cmd_unsudo(self, sender: str, args: str, gc=None) -> list[dict]:
+        target = self._gc_target(args, "!unsudo")
+        if not target:
+            return [send("Usage: !unsudo @username")]
+        if target == OWNER_USERNAME:
+            return [send(f"@{OWNER_USERNAME} is the owner and can't "
+                         "lose access 👑")]
+        if target in self.sudoers:
+            self.sudoers.discard(target)
+            self._save_sudo()
+            return [send(f"✅ @{target}'s sudo access removed.")]
+        return [send(f"@{target} doesn't have sudo access.")]
+
+    def cmd_removesudo(self, sender: str, args: str, gc=None) -> list[dict]:
+        return self.cmd_unsudo(sender, args, gc)
+
+    def cmd_say(self, sender: str, args: str, gc=None) -> list[dict]:
+        if not args:
+            return [send("Usage: !say <text>")]
+        return [send(args)]  # exactly once - never a loop
+
+    def _dsay_task(self, gc) -> dict:
+        return {
+            "type": "repeat_task",
+            "run_id": gc.dsay_run_id,
+            "text": gc.dsay_text,
+            "thread_id": gc.thread_id,
+            "max_sends": DSAY_MAX_SENDS,
+            "interval_seconds": DSAY_INTERVAL_MS / 1000,
+            "stoppable_with": "!stop",
+            "planned_sends": [gc.dsay_text] * DSAY_MAX_SENDS,
+        }
+
+    def cmd_dsay(self, sender: str, args: str, gc=None) -> list[dict]:
+        # Bounded repeat. EVERY bot in the fleet runs its own loop for
+        # the run (each send slides on the newest GC message); !stop
+        # ends all loops. A fleet-mate processing the SAME !dsay message
+        # joins the active run instead of starting a competing one.
+        gc = gc or self.gc_state()
+        if not args:
+            return [send("Usage: !dsay <text>")]
+        if gc.dsay_run_id and gc.dsay_text == args:
+            return [self._dsay_task(gc)]  # join the running loop, no re-announce
+        self._dsay_seq += 1
+        gc.dsay_run_id = self._dsay_seq
+        gc.dsay_text = args
+        gc.dsay_owner = clean_username(sender)
+        task = self._dsay_task(gc)
+        gc.active_tasks[gc.dsay_run_id] = task
+        return [task, send(f"🔁 \"{args}\" — every bot repeating, sliding "
+                           f"on new messages, {DSAY_INTERVAL_MS}ms apart, "
+                           f"up to {DSAY_MAX_SENDS}x per bot. !stop ends it.")]
+
+    def cmd_stop(self, sender: str, args: str, gc=None) -> list[dict]:
+        # Ends THIS GC's !dsay run (loops watch that GC's dsay_run_id);
+        # other GCs keep running. Reaction toggles are separate.
+        gc = gc or self.gc_state()
+        was_running = bool(gc.dsay_run_id) or bool(gc.active_tasks)
+        if was_running and not self.may_override(sender, gc.dsay_owner):
+            return [send(f"🔒 This !dsay run was started by "
+                         f"@{gc.dsay_owner or 'owner'} - only they or the "
+                         "owner can stop it.")]
+        gc.dsay_owner = None
+        gc.dsay_run_id = 0
+        gc.dsay_text = None
+        gc.active_tasks.clear()
+        if was_running:
+            return [send("🛑 Stopped the !dsay repeat (all bots).")]
+        return [send("Nothing running to stop.")]
+
+    def cmd_sliderply(self, sender: str, args: str, gc=None) -> list[dict]:
+        # !sliderply <text> - reply-bot mode: while ON, EVERY message in
+        # the GC (any member, text or media) instantly gets a slide-reply
+        # carrying <text> from every bot. !sliderply off stops it.
+        # State lives in the shared engine, so all bots start/stop together.
+        gc = gc or self.gc_state()
+        arg = (args or "").strip()
+        if not arg:
+            state = f'ON ("{gc.slider_text}")' if gc.slider_text else "OFF"
+            return [send(f"🎯 !sliderply is {state}. Usage: !sliderply <text> "
+                         "to start, !sliderply off to stop.")]
+        locked = (gc.slider_text
+                  and not self.may_override(sender, gc.slider_owner))
+        if locked:
+            return [send(f"🔒 !sliderply was started by "
+                         f"@{gc.slider_owner or 'owner'} - only they or "
+                         "the owner can change or stop it.")]
+        if arg.lower() == "off":
+            if gc.slider_text:
+                gc.slider_text = None
+                gc.slider_owner = None
+                return [send("🛑 !sliderply OFF - no more slide replies.")]
+            return [send("!sliderply is already off.")]
+        gc.slider_text = arg
+        gc.slider_owner = clean_username(sender)
+        return [send(f"🎯 !sliderply ON: every message in this GC gets a "
+                     f"slide-reply \"{arg}\" from every bot, instantly - "
+                     "bots slide each other too, and keep the chain going "
+                     "on their own when the GC is quiet. "
+                     "!sliderply off to stop.")]
+
+    # -- Fun commands ---------------------------------------------------------
+
+    def cmd_coin(self, sender: str, args: str, gc=None) -> list[dict]:
+        return [send(f"🪙 @{sender} flipped: {self.rng.choice(['Heads', 'Tails'])}")]
+
+    def cmd_shout(self, sender: str, args: str, gc=None) -> list[dict]:
+        if not args:
+            return [send("Usage: !shout <text>")]
+        return [send(args.upper() + " 📢")]
+
+
+
+
+# ==========================================================================
+# LIVE RUNNER (igrapiweb - Instagram WEB stack, sessionid login)
+# ==========================================================================
+
+
+BOT_USERNAME = "prvrkengluckyleng"
+# SPEED: reaction/slide latency ~= the poll interval (there is no DM
+# push for this client). Default poll is 1s and reactions/slides fire
+# the moment a poll sees the message; fleet polls are staggered 0.35s
+# apart, so with several bots live something checks every few hundred
+# ms. The floor is 0.5s. Tighter polling invites Instagram
+# rate-limits/restrictions on the bot accounts - RP asked for bullet
+# speed anyway; 1s default is the balance point.
+MIN_POLL_SECONDS = 0.5
+DEFAULT_POLL_SECONDS = 1
+SEND_DELAY_SECONDS = 0.3  # between outgoing SENDS only (reactions: no delay)
+# !sliderply RELAY, maxed threading (RP 2026-11-19): NO turn-taking,
+# NO pacing - every bot runs its own loop at full speed on the shared
+# chain head. A hop is one send; the moment it finishes, the bot hops
+# again. Fleet output = bots x (1 / send time). The only pause is a
+# short backoff after a FAILED send, so a refusal doesn't spin-hammer.
+SLIDER_IDLE_SECONDS = 0.06       # loop sleep while OFF / headless
+SLIDER_ERROR_BACKOFF_SECONDS = 0.4  # pause after a failed hop only
+WATCHER_SECONDS = 5.0              # Bot 1 inbox scan for !active in new GCs
+# Halt on repeated failure (2026-11-19): a broken send loop must stop and
+# report once, not retry every poll - the JS edition hammered the same
+# directThread error dozens of times live (2026-11-18) with no halt.
+RELAY_MAX_CONSECUTIVE_FAILURES = 5
+
+
+def extract_thread_id(raw: str) -> int:
+    """Accept a raw thread id or a full instagram.com/direct/t/<id>/ link."""
+    raw = (raw or "").strip()
+    match = re.search(r"/direct/t/(\d+)", raw)
+    if match:
+        return int(match.group(1))
+    if raw.isdigit():
+        return int(raw)
+    raise ValueError(
+        f"Could not find a thread id in {raw!r}. "
+        "Pass the number after /direct/t/ in the GC link.")
+
+
+def read_sessionid(session_file: str | None) -> str:
+    """Sessionid ONLY from env var or a local private file. Never from argv
+    (argv shows in process lists / shell history) and never hardcoded."""
+    if session_file:
+        sid = Path(session_file).read_text(encoding="utf-8").strip()
+    else:
+        sid = os.environ.get("IG_SESSIONID", "").strip()
+    if not sid:
+        raise ValueError(
+            "No sessionid found. Set it in YOUR terminal only:\n"
+            "    export IG_SESSIONID='...'\n"
+            "or pass --session-file <private file>. Never paste it in a chat "
+            "and never write it into a .py file.")
+    return sid
+
+
+# ---------------------------------------------------------------------------
+# Online runner (client is injected, so tests can pass a fake)
+# ---------------------------------------------------------------------------
+
+class OnlineRunner:
+    def __init__(self, engine, client, thread_id: int,
+                 poll_seconds: int = DEFAULT_POLL_SECONDS,
+                 role: str = "main", fleet=None, bot_label: str = "",
+                 start_delay: float = 0.0):
+        self.engine = engine
+        self.client = client
+        self.thread_id = int(thread_id)
+        self.poll_seconds = max(MIN_POLL_SECONDS, float(poll_seconds))
+        # Multi-GC: per-thread polling contexts (seen ids, baseline,
+        # usernames, membership-skip). The primary thread's context
+        # backs the legacy attributes below.
+        self._ctxs: dict[int, dict] = {}
+        self._ctx(self.thread_id)
+        self.last_poll_fresh = 0
+        bind = getattr(engine, "bind_default_thread", None)
+        if bind is not None:
+            bind(self.thread_id)
+        # Multi-bot fleet v2: EVERY bot holds full authority. "main" is
+        # Bot 1 - it alone also displays the !menu and runs the fleet
+        # commands (!addbot/!bots/!removebot). Sends/actions for a given
+        # message are claimed fleet-wide so exactly one bot executes them;
+        # reactions are never claimed (every bot reacts).
+        self.role = role
+        self.fleet = fleet
+        self.bot_label = bot_label
+        self.start_delay = start_delay  # staggers the fleet's polls
         self.stop_event = threading.Event()
-        self._rr_idx = 0
+        self._relay_fail_streak = 0  # consecutive failed relay hops
+        self._relay_last_error: str | None = None
+        self._last_fetch_ms: int | None = None
+        self._poll_fail_streak = 0
 
-        try:
-            ok = self._seed_pool()
-        except Exception as exc:
-            err_msg = str(exc)[:100]
-            with self._stats_lock:
-                self.stats["status"] = "error"
-                self.stats["last_error"] = err_msg
-            append_panel_log(f"WS:{self.data.get('session_name', '?')}", f"Start failed: {err_msg}")
-            return False, err_msg
+    def stop(self) -> None:
+        self.stop_event.set()
 
-        with self._stats_lock:
-            self.stats.update({
-                "status": "live",
-                "start_time": time.time(),
-                "sent": 0,
-                "failed": 0,
-                "renames": 0,
-                "recycles": 0,
-                "last_error": None if ok == self.pool_size else f"only {ok}/{self.pool_size} sockets",
-                "session_status": None,
-                "session_error": None,
-            })
+    # -- per-GC polling contexts ------------------------------------------
 
-        append_panel_log(f"WS:{self.data.get('session_name', '?')}", f"Live ({ok}/{self.pool_size} sockets)")
-        self.msg_thread = threading.Thread(target=self._msg_loop, daemon=True)
-        self.rename_thread = threading.Thread(target=self._rename_loop, daemon=True)
-        self.rotate_thread = threading.Thread(target=self._ws_rotate_loop, daemon=True)
-        self.health_thread = threading.Thread(target=self._health_check_loop, daemon=True)
-        self.recycle_thread = threading.Thread(target=self._ws_recycle_loop, daemon=True)
-        self.msg_thread.start()
-        self.rename_thread.start()
-        self.rotate_thread.start()
-        self.health_thread.start()
-        self.recycle_thread.start()
-        return True, None
+    def _ctx(self, thread_id: int) -> dict:
+        ctx = self._ctxs.get(int(thread_id))
+        if ctx is None:
+            ctx = self._ctxs[int(thread_id)] = {
+                "seen": set(), "baseline": False, "usernames": {},
+                "disabled": False, "fails": 0, "title": "",
+            }
+        return ctx
 
-    def _msg_loop(self):
-        self._executor = ThreadPoolExecutor(max_workers=8)
-        next_fire = time.monotonic()
+    @property
+    def seen_ids(self): return self._ctx(self.thread_id)["seen"]
 
-        try:
-            while not self.stop_event.is_set():
-                d_min = max(0.01, float(self.data.get("delay_min", 0.1)))
-                d_max = max(d_min, float(self.data.get("delay_max", 0.2)))
-                interval = random.uniform(d_min, d_max)
+    @seen_ids.setter
+    def seen_ids(self, v): self._ctx(self.thread_id)["seen"] = v
 
-                with self._pool_lock:
-                    live = sum(1 for s in self.sockets if s is not None)
-                max_inflight = max(4, min(8, live * 2)) if live > 0 else 1
+    @property
+    def baseline_done(self): return self._ctx(self.thread_id)["baseline"]
 
-                now = time.monotonic()
-                max_debt = max(1.5, interval * 20)
-                if next_fire < now - max_debt:
-                    next_fire = now
+    @baseline_done.setter
+    def baseline_done(self, v): self._ctx(self.thread_id)["baseline"] = bool(v)
 
-                wait = next_fire - now
-                if wait > 0 and self.stop_event.wait(wait):
-                    break
+    @property
+    def username_by_pk(self): return self._ctx(self.thread_id)["usernames"]
 
-                with self._inflight_lock:
-                    if self._inflight >= max_inflight:
-                        next_fire += interval
-                        if self.stop_event.wait(min(0.05, interval)):
-                            break
-                        continue
-                    self._inflight += 1
+    @username_by_pk.setter
+    def username_by_pk(self, v): self._ctx(self.thread_id)["usernames"] = v
 
+    def active_thread_ids(self) -> list[int]:
+        """The GCs this bot polls: the fleet's active set, or just the
+        seed thread when running without a fleet."""
+        if self.fleet is not None:
+            return self.fleet.active_thread_ids()
+        return [self.thread_id]
+
+    # -- slider relay ----------------------------------------------------
+
+    def _relay_loop(self) -> None:
+        """The slider relay driver thread: an independent max-speed
+        loop per bot. While the slider is ON and a chain head exists,
+        this bot hops continuously - the next send starts the moment
+        the previous one returns. No turns, no pacing (RP 2026-11-19).
+        """
+        while not self.stop_event.is_set():
+            hopped = False
+            for tid in self.active_thread_ids():
+                gc = self.engine.gc_state(tid)
+                if not gc.slider_text or not gc.chain_item_id:
+                    continue
                 try:
-                    self._executor.submit(self._fire_message_rr)
-                except RuntimeError:
-                    with self._inflight_lock:
-                        self._inflight -= 1
-                    break
+                    ok = self._relay_hop(tid)
+                except Exception as exc:
+                    self._relay_last_error = (str(exc).split("\n")[0][:160]
+                                              or "send failed")
+                    print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] relay hop failed (GC {tid}): {exc}")
+                    ok = False
+                self._relay_after_hop(ok, tid)
+                hopped = hopped or ok
+                if not ok:
+                    self.stop_event.wait(SLIDER_ERROR_BACKOFF_SECONDS)
+            if not hopped:
+                self.stop_event.wait(SLIDER_IDLE_SECONDS)
 
-                next_fire += interval
-        finally:
-            try:
-                self._executor.shutdown(wait=False, cancel_futures=True)
-            except Exception:
-                pass
-            self._executor = None
+    def _relay_after_hop(self, ok: bool, thread_id: int | None = None) -> None:
+        """Count consecutive failed hops. After
+        RELAY_MAX_CONSECUTIVE_FAILURES failures in a row, turn the slider
+        OFF fleet-wide (shared engine state) and report ONCE on this
+        terminal - RP alone, never into the GC. A broken send loop
+        retrying every poll is not speed; RP restarts it with
+        !sliderply <text> once the cause is fixed. A successful hop
+        resets the streak, so a passing blip never halts the slider."""
+        tid = int(thread_id or self.thread_id)
+        streaks = getattr(self, "_relay_streaks", None)
+        if streaks is None:
+            streaks = self._relay_streaks = {}
+        if ok:
+            streaks[tid] = 0
+            self._relay_last_error = None
+            return
+        streaks[tid] = streaks.get(tid, 0) + 1
+        if streaks[tid] < RELAY_MAX_CONSECUTIVE_FAILURES:
+            return
+        err = self._relay_last_error or "send failed"
+        streaks[tid] = 0
+        gc = self.engine.gc_state(tid)
+        gc.slider_text = None
+        with gc.chain_lock:
+            gc.chain_item_id = None
+        print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] 🛑 slider HALTED in GC {tid} on "
+              f"{self.bot_label or 'this bot'}: "
+              f"{err} ({RELAY_MAX_CONSECUTIVE_FAILURES}x in a row) - relay "
+              f"stopped for that GC, no more sends. Restart with "
+              f"!sliderply <text> in that GC.")
 
-    def _is_ok(self, res) -> bool:
-        if isinstance(res, dict):
-            if res.get("ok") is True:
+    def _relay_tick(self, thread_id: int | None = None) -> bool:
+        """One relay iteration for one GC (the loop runs it
+        continuously; tests call it directly). Returns True when a
+        hop landed."""
+        tid = int(thread_id or self.thread_id)
+        gc = self.engine.gc_state(tid)
+        if not gc.slider_text or not gc.chain_item_id:
+            return False
+        ok = self._relay_hop(tid)
+        self._relay_after_hop(ok, tid)
+        return ok
+
+    def _send_slide(self, reply_stub, thread_id: int):
+        """One slide send; returns the created message object (its .id
+        is the next chain head) or raises."""
+        return self.client.direct_send(
+            self.engine.gc_state(thread_id).slider_text,
+            thread_ids=[int(thread_id)],
+            reply_to_message=reply_stub)
+
+    def _relay_hop(self, thread_id: int | None = None) -> bool:
+        tid = int(thread_id or self.thread_id)
+        engine = self.engine
+        gc = engine.gc_state(tid)
+        head_id = gc.chain_item_id
+        head_context = gc.chain_context
+        if not head_id or not gc.slider_text:
+            return False
+        # Fast path: slide on the head id directly; when the send's
+        # response carries the new message's id, the chain hops
+        # id -> id with NO thread fetch in between.
+        try:
+            stub = SimpleNamespace(
+                id=head_id, client_context=head_context or "")
+            sent = self._send_slide(stub, tid)
+            new_id = getattr(sent, "id", None)
+            if new_id:
+                engine.chain_advance(
+                    tid, new_id, getattr(sent, "client_context", None))
                 return True
-            if "response" in res and isinstance(res["response"], dict):
-                d = res["response"].get("data", {})
-                if d and any("message_id" in str(v) for v in d.values()):
-                    return True
+        except Exception as exc:
+            self._relay_last_error = (str(exc).split("\n")[0][:160]
+                                      or "send failed")
+        # Resync: the send usually DID land - only its id was
+        # unreadable. ONE light fetch (5 messages): if my newest own
+        # message is newer than the head, advance to it WITHOUT
+        # sending again. (The old code slid the same head a second
+        # time and fetched 20 - about 3s per hop.)
+        try:
+            thread = self.client.direct_thread(tid, amount=5)
+            messages = list(getattr(thread, "messages", []) or [])
+            mine = next(
+                (m for m in messages
+                 if getattr(m, "is_sent_by_viewer", False)), None)
+            if mine is not None and str(getattr(mine, "id", "")) != str(head_id):
+                engine.chain_advance(
+                    tid, getattr(mine, "id", None),
+                    getattr(mine, "client_context", None))
+                return True
+            head_msg = next(
+                (m for m in messages
+                 if str(getattr(m, "id", "")) == str(head_id)), None)
+            if head_msg is None:
+                self._relay_last_error = "chain head gone (message unsent?)"
+                with gc.chain_lock:
+                    gc.chain_item_id = None
+                return False
+            # The head is real but my send never landed: slide it once.
+            sent = self._send_slide(head_msg, tid)
+            new_id = getattr(sent, "id", None)
+            if new_id:
+                engine.chain_advance(
+                    tid, new_id, getattr(sent, "client_context", None))
+                return True
+            thread = self.client.direct_thread(tid, amount=5)
+            messages = list(getattr(thread, "messages", []) or [])
+            mine = next(
+                (m for m in messages
+                 if getattr(m, "is_sent_by_viewer", False)), None)
+            if mine is not None and str(getattr(mine, "id", "")) != str(head_id):
+                engine.chain_advance(
+                    tid, getattr(mine, "id", None),
+                    getattr(mine, "client_context", None))
+                return True
+            self._relay_last_error = "slide sent but its id never appeared"
+        except Exception as exc:
+            self._relay_last_error = (str(exc).split("\n")[0][:160]
+                                      or "send failed")
+            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] relay resync failed: {exc}")
         return False
 
-    def _fire_message_rr(self):
-        global GLOBAL_MESSAGES_SENT
-        try:
-            if self.stop_event.is_set():
-                return
+    # -- reading ------------------------------------------------------------
 
-            with self._pool_lock:
-                n = len(self.sockets)
-                if n == 0 or len(self.socket_locks) < n:
-                    return
-                with self._rr_lock:
-                    idx = self._rr_idx % n
-                    self._rr_idx = (self._rr_idx + 1) % n
-                has_any = any(self.sockets[i] is not None for i in range(n))
+    def refresh_usernames(self, thread, thread_id: int | None = None) -> None:
+        usernames = self._ctx(int(thread_id or self.thread_id))["usernames"]
+        for user in getattr(thread, "users", []) or []:
+            pk = getattr(user, "pk", None)
+            username = getattr(user, "username", None)
+            if pk is not None and username:
+                usernames[int(pk)] = username
 
-            if not has_any:
-                with self._stats_lock:
-                    self.stats["failed"] += 1
-                return
-
-            msg = self.build_message()
-            for offset in range(n):
-                with self._pool_lock:
-                    if offset >= len(self.sockets):
-                        break
-                    i = (idx + offset) % len(self.sockets)
-                    sock_lock = self.socket_locks[i]
-                if not sock_lock.acquire(timeout=2.0):
-                    continue
-                try:
-                    with self._pool_lock:
-                        sock = self.sockets[i] if i < len(self.sockets) else None
-                    if sock is None:
-                        continue
-                    res = sock.send_message(self.data["thread_id"], {"text": msg})
-
-                    if self._is_ok(res):
-                        with self._stats_lock:
-                            self.stats["sent"] += 1
-                        with tasks_lock:
-                            GLOBAL_MESSAGES_SENT += 1
-                    else:
-                        with self._stats_lock:
-                            self.stats["failed"] += 1
-                            self.stats["last_error"] = str(res)[:100]
-                    return
-                except Exception as exc:
-                    err_str = str(exc).lower()
-                    with self._stats_lock:
-                        self.stats["last_error"] = f"send@{i}: {err_str[:80]}"
-                    if "timeout" in err_str or "timed out" in err_str:
-                        with self._stats_lock:
-                            self.stats["failed"] += 1
-                        return
-                    continue
-                finally:
-                    sock_lock.release()
-
-            with self._stats_lock:
-                self.stats["failed"] += 1
-        finally:
-            with self._inflight_lock:
-                self._inflight -= 1
-
-    def _rotate_socket_at(self, idx: int):
-        old = None
-        with self._pool_lock:
-            if idx >= len(self.sockets):
-                return
-            sock_lock = self.socket_locks[idx]
-            if sock_lock.acquire(timeout=2.0):
-                try:
-                    old = self.sockets[idx]
-                    self.sockets[idx] = None
-                finally:
-                    sock_lock.release()
+    def poll_once(self, thread_id: int | None = None) -> list[tuple[str, str]]:
+        """Fetch ONE GC's thread once (default: the seed GC). First
+        poll of a GC = baseline (no actions for old messages). STOP
+        commands (!stop, !sliderply off) are handled BEFORE anything
+        else in the poll: during a slide flood the off command used
+        to sit behind ~20 queued chain messages, each costing a full
+        network send, so stopping took minutes. Now it lands within
+        one poll. State is per-GC: seen ids, baseline, usernames and
+        the engine's GCState for this thread only."""
+        tid = int(thread_id or self.thread_id)
+        ctx = self._ctx(tid)
+        if ctx["disabled"]:
+            return []
+        gc = self.engine.gc_state(tid)
+        _fetch_t0 = time.monotonic()
+        thread = self.client.direct_thread(tid, amount=50)
+        self._last_fetch_ms = int((time.monotonic() - _fetch_t0) * 1000)
+        ctx["fails"] = 0
+        self.refresh_usernames(thread, tid)
+        title = getattr(thread, "title", "") or ""
+        if title:
+            ctx["title"] = title
+            if self.fleet is not None:
+                self.fleet.note_title(tid, title)
+        messages = list(getattr(thread, "messages", []) or [])
+        was_baseline = ctx["baseline"]
+        # Phase 0: collect this poll's new messages, oldest -> newest.
+        fresh: list[tuple] = []
+        for msg in reversed(messages):
+            msg_id = str(getattr(msg, "id", ""))
+            if not msg_id or msg_id in ctx["seen"]:
+                continue
+            ctx["seen"].add(msg_id)
+            if not ctx["baseline"]:
+                continue  # history: remember it, don't react to it
+            if getattr(msg, "is_sent_by_viewer", False):
+                continue  # the bot's own message
+            sender = ctx["usernames"].get(int(getattr(msg, "user_id", 0)))
+            if not sender:
+                continue  # unknown sender (left the group etc.) - skip safely
+            fresh.append((msg, msg_id, sender))
+        # Phase 1: STOP commands jump the queue.
+        remaining: list[tuple] = []
+        for msg, msg_id, sender in fresh:
+            text = getattr(msg, "text", "") or ""
+            low = text.strip().lower()
+            is_stop = low == "!stop" or (
+                low.startswith("!sliderply")
+                and low.split()[1:2] == ["off"])
+            if is_stop and self.engine.can_use(sender):
+                self._handle_message(msg, msg_id, sender, text, tid)
+            elif sender in gc.slide_targets:
+                # Slide-locked users jump the queue too: the lock
+                # slide used to wait ~3s behind every other fresh
+                # message's sends (~1s each). Media messages count
+                # as well - the engine answers a text-less message
+                # with just the slide/reaction actions.
+                self._handle_message(msg, msg_id, sender, text, tid)
             else:
-                old = self.sockets[idx]
-                self.sockets[idx] = None
-        if old:
+                remaining.append((msg, msg_id, sender))
+        # Phase 2: everything else in order. Polls no longer slide - they NOTE each fresh slideable
+        # message (media included) as the relay's chain head; the
+        # relay loop does the actual sliding, one paced hop at a time.
+        acted: list[tuple[str, str]] = []
+        for msg, msg_id, sender in remaining:
+            text = getattr(msg, "text", None)
+            if gc.slider_text and not (text or "").startswith("!"):
+                ts = getattr(msg, "timestamp", None)
+                ts_ms = ts.timestamp() * 1000 if hasattr(ts, "timestamp") else 0
+                self.engine.note_chain_item(
+                    tid, msg_id, getattr(msg, "client_context", None), ts_ms)
+            if not text:
+                continue  # media / sticker / reaction-only item
+            acted.append((sender, text))
+            self._handle_message(msg, msg_id, sender, text, tid)
+        # Relay self-start: slider ON but the chain has no head (quiet
+        # GC, fresh start) -> seed it from the newest slideable message
+        # so the relay starts without waiting for a human message.
+        if was_baseline and gc.slider_text and not gc.chain_item_id:
+            for m in messages:  # newest first
+                if not getattr(m, "is_sent_by_viewer", False) \
+                        and not (getattr(m, "text", "") or "").startswith("!"):
+                    ts = getattr(m, "timestamp", None)
+                    ts_ms = ts.timestamp() * 1000 if hasattr(ts, "timestamp") else 0
+                    self.engine.seed_chain_item(
+                        tid, str(getattr(m, "id", "")),
+                        getattr(m, "client_context", None), ts_ms)
+                    break
+        self.last_poll_fresh = len(fresh)
+        ctx["baseline"] = True
+        return acted
+
+    def _handle_message(self, msg, msg_id: str, sender: str, text: str,
+                        thread_id: int | None = None) -> None:
+        """GC/fleet commands (Bot 1) or the engine + execute, for one
+        already-collected message in one GC."""
+        tid = int(thread_id or self.thread_id)
+        if self._gc_command(sender, text, tid):
+            return  # !active / !deactive / !gcs handled (or consumed)
+        if self.role == "main" and self._fleet_command(sender, text, tid):
+            if self.fleet is not None:
+                self.fleet.claim(f"{tid}:{msg_id}")  # consumed fleet-wide
+            return  # !addbot / !bots / !removebot / !ingc handled by the fleet
+        command = text.strip().lstrip("!").split(maxsplit=1)[0].lower() \
+            if text.strip().startswith("!") else ""
+        actions = self.engine.process_message(
+            {"sender": sender, "text": text, "thread_id": tid})
+        self.execute(actions, reply_to_msg_id=msg_id,
+                     msg_id=msg_id, command=command, thread_id=tid)
+
+    # -- GC management commands (Bot 1 acts; every bot consumes) ----------
+
+    def _gc_command(self, sender: str, text: str, thread_id: int) -> bool:
+        """!active / !deactive / !gcs (Multi-GC). Returns True when the
+        message was one of them (consumed). Owner/bot-admin only, and
+        only Bot 1 acts - the other bots consume silently so exactly
+        one reply is posted. (!active in a GC the fleet is NOT polling
+        yet is caught by Bot 1's inbox watcher instead.)"""
+        if self.fleet is None:
+            return False
+        stripped = text.strip()
+        cmd = stripped.lower().split(maxsplit=1)[0] if stripped else ""
+        if cmd not in ("!active", "!deactive", "!gcs"):
+            return False
+        if not (self.engine.is_owner(sender) or self.engine.is_admin(sender)):
+            return True  # consumed silently, like other admin commands
+        if self.role != "main":
+            return True  # Bot 1 handles GC management
+        tid = int(thread_id)
+        try:
+            if cmd == "!active":
+                if tid in self.fleet.active_thread_ids():
+                    self.client.direct_send(
+                        "✅ Bot is already active in this GC",
+                        thread_ids=[tid])
+                else:
+                    self.fleet.activate_thread(
+                        tid, self._ctx(tid).get("title", ""))
+                    self.client.direct_send(
+                        "✅ Bot activated in this GC", thread_ids=[tid])
+            elif cmd == "!deactive":
+                self.client.direct_send(
+                    "🛑 Bot deactivated in this GC - going silent here. "
+                    "Type !active (or add me again) to bring the fleet back.",
+                    thread_ids=[tid])
+                self.fleet.deactivate_thread(tid)
+            else:  # !gcs
+                self.client.direct_send(self.fleet.describe_gcs(),
+                                        thread_ids=[tid])
+        except Exception as exc:  # a hiccup must not kill the poll loop
+            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] GC command failed: {exc}")
+        return True
+
+    # -- fleet commands (handled by Bot 1 in the runner, not the engine) ----
+
+    def _fleet_command(self, sender: str, text: str,
+                       thread_id: int | None = None) -> bool:
+        """!addbot / !bots / !removebot / !ingc. Returns True if the
+        message was a fleet command (consumed). Owner-only: anyone
+        else's fleet command is consumed silently, like every other
+        non-admin command. Replies go to the GC the command was typed
+        in (thread_id)."""
+        if self.fleet is None:
+            return False
+        tid = int(thread_id or self.thread_id)
+        stripped = text.strip()
+        cmd = stripped.lower().split(maxsplit=1)[0] if stripped else ""
+        if cmd not in ("!addbot", "!bots", "!removebot", "!ingc"):
+            return False
+        if not self.engine.is_owner(sender):
+            return True
+        try:
+            if cmd == "!bots":
+                self.client.direct_send(self.fleet.describe(),
+                                        thread_ids=[tid])
+            elif cmd == "!removebot":
+                parts = stripped.split()
+                try:
+                    number = int(parts[1])
+                except (IndexError, ValueError):
+                    number = 0
+                self.client.direct_send(self.fleet.remove_bot(number),
+                                        thread_ids=[tid])
+            elif cmd == "!ingc":
+                # Multi-GC: !ingc ACTIVATES that GC for the whole
+                # fleet (the bots join it and keep serving the GCs
+                # they already serve).
+                parts = stripped.split(maxsplit=1)
+                arg = parts[1] if len(parts) > 1 else ""
+                runs = re.findall(r"\d{6,}", arg)
+                if not runs:
+                    self.client.direct_send(
+                        "Usage: !ingc <GC link or thread id> - activates "
+                        "that GC for ALL bots (owner only).",
+                        thread_ids=[tid])
+                else:
+                    new_id = int(max(runs, key=len))
+                    result = self.fleet.activate_gc(new_id, self.client)
+                    self.client.direct_send(result, thread_ids=[tid])
+                    if new_id in self.fleet.active_thread_ids():
+                        self.client.direct_send(
+                            "ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 bots are here ✅",
+                            thread_ids=[new_id])
+            else:  # !addbot
+                parts = stripped.split(maxsplit=1)
+                sid = parts[1].strip() if len(parts) > 1 else ""
+                if not sid:
+                    self.client.direct_send(
+                        "Usage: !addbot <sessionid of the new bot account> "
+                        "(owner only). That account must already be a member "
+                        "of this GC.", thread_ids=[tid])
+                else:
+                    self.client.direct_send(
+                        self.fleet.add_bot_by_session(sid, tid),
+                        thread_ids=[tid])
+        except Exception as exc:  # a fleet hiccup must not kill the poll loop
+            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] fleet command failed: {exc}")
+        return True
+
+    # -- acting -------------------------------------------------------------
+
+    def _bot_no(self) -> str:
+        head = (self.bot_label or "").split("(")[0]
+        digits = "".join(ch for ch in head if ch.isdigit())
+        return digits or "1"
+
+    def execute(self, actions: list[dict], reply_to_msg_id: str | None = None,
+                msg_id: str | None = None, command: str = "",
+                thread_id: int | None = None) -> None:
+        tid = int(thread_id or self.thread_id)
+        reactions = [a for a in actions if a.get("type") == "reaction"]
+        # !dsay repeats are never claimed either: EVERY bot starts its
+        # own loop for the run (RP: not only one bot spamming).
+        for task in (a for a in actions if a.get("type") == "repeat_task"):
+            self.start_dsay_loop(task)
+        others = [a for a in actions
+                  if a.get("type") not in ("reaction", "repeat_task",
+                                           "ping_report")]
+        # Reactions FIRST and from EVERY bot: a !react target's message
+        # collects one reaction per live bot. No delay, never claimed.
+        for action in reactions:
+            if reply_to_msg_id is not None:
+                try:
+                    self.client.direct_send_reaction(
+                        tid, int(reply_to_msg_id),
+                        emoji=action.get("emoji", "❤️"))
+                except Exception as exc:
+                    print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] reaction failed (best effort): {exc}")
+        # !ping: EVERY bot answers with its own speed line (never
+        # claimed) - the ms is this bot's last thread-fetch round
+        # trip, i.e. its real connection speed to Instagram.
+        for _ in (a for a in actions if a.get("type") == "ping_report"):
+            ms = getattr(self, "_last_fetch_ms", None)
+            if ms is None:
+                _t0 = time.monotonic()
+                try:
+                    self.client.direct_thread(tid, amount=1)
+                    ms = int((time.monotonic() - _t0) * 1000)
+                except Exception:
+                    ms = None
+            line = (f"bot {self._bot_no()} - {ms}ms" if ms is not None
+                    else f"bot {self._bot_no()} - no signal")
             try:
-                old.disconnect()
+                self.client.direct_send(line, thread_ids=[tid])
+            except Exception as exc:
+                print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] ping reply failed: {exc}")
+        if not others:
+            return
+        if command in ("menu", "help") and self.role != "main":
+            return  # the !menu is displayed by Bot 1 only (owner's rule)
+        if self.fleet is not None and msg_id is not None \
+                and not self.fleet.claim(f"{tid}:{msg_id}"):
+            return  # a fleet-mate already executed this message's actions
+        order = {"slide_lock": 1, "thread_add_user": 0, "thread_remove_user": 0,
+                 "thread_promote_admin": 0, "thread_demote_admin": 0,
+                 "thread_update_title": 0, "thread_set_photo": 0,
+                 "send_user_pfp": 0, "send": 2}
+        for action in sorted(others, key=lambda a: order.get(a.get("type"), 9)):
+            kind = action.get("type")
+            if kind == "send":
+                self.client.direct_send(action["text"], thread_ids=[tid])
+                time.sleep(SEND_DELAY_SECONDS)
+            elif kind == "slide_lock":
+                # Slide the locked text onto the target's message.
+                # execute() carries the message id, not the object -
+                # the send only needs .id to build the quote.
+                try:
+                    self.client.direct_send(
+                        action.get("text", ""), thread_ids=[tid],
+                        reply_to_message=(
+                            SimpleNamespace(id=reply_to_msg_id)
+                            if reply_to_msg_id else None))
+                except Exception as exc:
+                    print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] slide lock send failed: {exc}")
+            elif kind in ("thread_add_user", "thread_remove_user",
+                          "thread_promote_admin", "thread_demote_admin"):
+                self.execute_gc_action(kind, action.get("username", ""), tid)
+            elif kind == "thread_update_title":
+                self.execute_update_title(action.get("title", ""), tid)
+            elif kind == "send_user_pfp":
+                self.send_user_pfp(action.get("username", ""), tid)
+
+    def execute_update_title(self, title: str,
+                             thread_id: int | None = None) -> None:
+        """!gcnc - verified instagrapi method (update_title/)."""
+        tid = int(thread_id or self.thread_id)
+        try:
+            ok = self.client.direct_thread_update_title(tid, title)
+            if not ok:
+                raise RuntimeError("Instagram returned a non-ok status")
+            self.client.direct_send(f"✅ Group name changed to: {title}",
+                                    thread_ids=[tid])
+        except Exception as exc:
+            self.client.direct_send(
+                "⚠️ Couldn't change the group name: "
+                f"{str(exc).splitlines()[0][:150] if str(exc) else exc}. "
+                "Group settings usually require this bot to be a GC admin.",
+                thread_ids=[tid])
+
+    def _download_image(self, url: str, filename: str) -> Path:
+        """Download an image. FIRST choice: the bot's own authenticated
+        instagrapi session (Instagram's CDN often refuses bare downloaders
+        - a likely cause of the first live !showpfp failure).
+        Fallback: a plain browser-UA fetch."""
+        data = b""
+        private = getattr(self.client, "private", None)
+        if private is not None:
+            try:
+                resp = private.get(url, timeout=30)
+                data = getattr(resp, "content", b"") or b""
             except Exception:
-                pass
-        backoff = 5
-        while not self.stop_event.is_set():
-            try:
-                new = self._connect(f"rot{idx}", max_retries=2, retry_delay=1.5)
-                with self._pool_lock:
-                    if idx < len(self.sockets):
-                        self.sockets[idx] = new
-                        return
-                try:
-                    new.disconnect()
-                except Exception:
-                    pass
-                return
-            except Exception as exc:
-                with self._stats_lock:
-                    self.stats["last_error"] = f"rot{idx}: {str(exc)[:80]}"
-                if self.stop_event.wait(backoff):
-                    return
-                backoff = min(backoff * 2, 60)
+                data = b""
+        if not data:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "Mozilla/5.0 (Macintosh; "
+                                           "Intel Mac OS X 10_15_7)",
+                              "Referer": "https://www.instagram.com/"})
+            data = urllib.request.urlopen(req, timeout=30).read()
+        if not data:
+            raise RuntimeError("empty download")
+        path = Path(__file__).resolve().parent / filename
+        path.write_bytes(data)
+        return path
 
-    def _ws_rotate_loop(self):
-        with self._pool_lock:
-            n = len(self.sockets)
-        if n == 0:
-            return
-        base = time.monotonic() + random.uniform(WS_ROTATE_MIN, WS_ROTATE_MAX)
-        next_rotate = [
-            base + i * random.uniform(300, 900) + random.uniform(0, 120)
-            for i in range(n)
-        ]
-        while not self.stop_event.is_set():
-            now = time.monotonic()
-            with self._pool_lock:
-                curr_n = len(self.sockets)
-            for i in range(curr_n):
-                if self.stop_event.is_set():
-                    break
-                if i >= len(next_rotate):
-                    next_rotate.append(time.monotonic() + random.uniform(WS_ROTATE_MIN, WS_ROTATE_MAX))
-                if now >= next_rotate[i]:
-                    self._rotate_socket_at(i)
-                    next_rotate[i] = time.monotonic() + random.uniform(WS_ROTATE_MIN, WS_ROTATE_MAX)
-            if self.stop_event.wait(5):
-                break
-
-    def _health_check_loop(self):
-        while not self.stop_event.is_set():
-            wait = random.uniform(WS_HEALTH_CHECK_MIN, WS_HEALTH_CHECK_MAX)
-            if self.stop_event.wait(wait):
-                break
-
-            with self._pool_lock:
-                sock = next((s for s in self.sockets if s is not None), None)
-            if sock is None:
-                with self._stats_lock:
-                    self.stats["session_status"] = "error"
-                    self.stats["session_error"] = "no live socket"
+    def send_user_pfp(self, username: str,
+                      thread_id: int | None = None) -> None:
+        tid = int(thread_id or self.thread_id)
+        """!showpfp - live profile-photo lookup, downloaded and sent into
+        the GC with the verified direct_send_photo. The plain lookup can
+        fail on some accounts, so v1/gql variants are tried too; if the
+        photo SEND itself fails, the direct link is posted instead so
+        the GC still gets the pfp."""
+        url = None
+        last_exc: Exception | None = None
+        for method in ("user_info_by_username", "user_info_by_username_v1",
+                       "user_info_by_username_gql"):
+            fn = getattr(self.client, method, None)
+            if fn is None:
                 continue
-
             try:
-                health = sock.session_health()
-                web = health.get("web") if isinstance(health, dict) else None
-                logged_out = bool(health.get("logged_out", False)) if isinstance(health, dict) else False
-
-                with self._stats_lock:
-                    if logged_out:
-                        self.stats["session_status"] = "logged_out"
-                        self.stats["session_error"] = "logged_out=True"
-                    elif web == "walled":
-                        self.stats["session_status"] = "walled"
-                        self.stats["session_error"] = "web=walled"
-                    elif web == "ok":
-                        self.stats["session_status"] = "ok"
-                        self.stats["session_error"] = None
-                    else:
-                        self.stats["session_status"] = "error"
-                        self.stats["session_error"] = f"unknown health: {health}"
+                info = fn(username)
             except Exception as exc:
-                with self._stats_lock:
-                    self.stats["session_status"] = "error"
-                    self.stats["session_error"] = str(exc)[:100]
-
-    def _rename_loop(self):
-        """One-by-one group rename loop with spacing between threads and no instant multi-thread burst."""
-        while not self.stop_event.is_set():
-            r_min = max(1.0, float(self.data.get("rename_min", 5)))
-            r_max = max(r_min, float(self.data.get("rename_max", 15)))
-            if self.stop_event.wait(random.uniform(r_min, r_max)):
-                break
-
-            raw_tids = self.data.get("thread_ids")
-            tids = parse_thread_ids(raw_tids) if isinstance(raw_tids, list) else []
-            if not tids:
-                single = str(self.data.get("thread_id", "")).strip()
-                if single.isdigit():
-                    tids = [single]
-
-            new_name = self.build_gc_name()
-            for idx, tid_str in enumerate(tids):
-                if self.stop_event.is_set():
-                    break
-                with self._pool_lock:
-                    sock = next((s for s in self.sockets if s is not None), None)
-                if sock is None:
-                    continue
-                try:
-                    sock.rename_group(tid_str, new_name)
-                    with self._stats_lock:
-                        self.stats["renames"] += 1
-                except Exception as exc:
-                    with self._stats_lock:
-                        self.stats["last_error"] = f"rename@{tid_str}: {str(exc)[:80]}"
-                if idx < len(tids) - 1 and self.stop_event.wait(RENAME_PER_THREAD_GAP_SEC):
-                    break
-
-    def recycle(self) -> tuple[bool, Optional[str]]:
-        if not self._recycle_lock.acquire(blocking=False):
-            return False, "Recycle already in progress"
-        try:
-            if self.stop_event.is_set() or self.stats.get("status") != "live":
-                return False, "WS session is not live"
-
-            with self._pool_lock:
-                old_socks = list(self.sockets)
-                n = len(old_socks)
-                for i in range(n):
-                    self.sockets[i] = None
-
-            for s in old_socks:
-                if s:
-                    try:
-                        s.disconnect()
-                    except Exception:
-                        pass
-
-            with self._listen_lock:
-                self.listen_threads = [t for t in self.listen_threads if t.is_alive()]
-
-            ok = 0
-            last_err = None
-            for i in range(n):
-                if self.stop_event.is_set():
-                    break
-                try:
-                    new_s = self._connect(f"recycle{i}", max_retries=2, retry_delay=1.5)
-                    with self._pool_lock:
-                        if i < len(self.sockets):
-                            old_slot = self.sockets[i]
-                            self.sockets[i] = new_s
-                            if old_slot:
-                                try:
-                                    old_slot.disconnect()
-                                except Exception:
-                                    pass
-                            ok += 1
-                        else:
-                            new_s.disconnect()
-                except Exception as exc:
-                    last_err = str(exc)[:90]
-                if i < n - 1 and self.stop_event.wait(0.6):
-                    break
-
-            with self._stats_lock:
-                self.stats["recycles"] = int(self.stats.get("recycles", 0)) + 1
-                if ok == 0 and n > 0:
-                    self.stats["last_error"] = f"recycle failed: {last_err or 'no sockets'}"
-                elif ok < n:
-                    self.stats["last_error"] = f"recycle {ok}/{n} sockets ({last_err or ''})".strip()
-
-            if ok == 0 and n > 0:
-                return False, last_err or "No sockets reconnected during recycle"
-            append_panel_log(f"WS:{self.data.get('session_name', '?')}", f"WS recycle complete ({ok}/{n} sockets)")
-            return True, None
-        finally:
-            self._recycle_lock.release()
-
-    def _ws_recycle_loop(self):
-        if WS_WORKER_RECYCLE_SEC <= 0:
-            return
-        while not self.stop_event.is_set():
-            if self.stop_event.wait(WS_WORKER_RECYCLE_SEC):
-                break
-            if self.stop_event.is_set() or self.stats.get("status") != "live":
+                last_exc = exc
                 continue
-            self.recycle()
-
-    def stop(self):
-        if self.stats.get("status") == "stopped":
-            return
-        self.stop_event.set()
-        with self._stats_lock:
-            self.stats["status"] = "stopping"
-        self._cleanup()
-        append_panel_log(f"WS:{self.data.get('session_name', '?')}", "Stopped")
-
-    def _cleanup(self):
-        with self._pool_lock:
-            socks = list(self.sockets)
-            self.sockets = [None] * len(self.sockets)
-        for s in socks:
-            if s:
-                try:
-                    s.disconnect()
-                except Exception:
-                    pass
-
-        for t in (self.msg_thread, self.rename_thread, self.rotate_thread, self.health_thread, self.recycle_thread):
-            if t and t.is_alive():
-                t.join(timeout=1.5)
-        with self._listen_lock:
-            self.listen_threads = [t for t in self.listen_threads if t.is_alive()]
-
-        with self._stats_lock:
-            self.stats["status"] = "stopped"
-
-    def get_stats(self) -> dict:
-        if self._stats_lock.acquire(timeout=0.05):
-            try:
-                s = dict(self.stats)
-            finally:
-                self._stats_lock.release()
-        else:
-            s = dict(self.stats)
-
-        if self._pool_lock.acquire(timeout=0.05):
-            try:
-                live = sum(1 for x in self.sockets if x is not None) if self.sockets else 0
-                total = len(self.sockets) if self.sockets else self.pool_size
-            finally:
-                self._pool_lock.release()
-        else:
-            live = 0
-            total = self.pool_size
-
-        s["uptime"] = int(time.time() - s["start_time"]) if (s.get("start_time") and s.get("status") == "live") else 0
-        s["sockets_live"] = live
-        s["sockets_total"] = total
-        s["socket_pool"] = self.pool_size
-        return s
-
-
-# ======================== GROUP CREATOR LOOP ========================
-
-def is_creator_running(job_id: str) -> bool:
-    with tasks_lock:
-        return bool(group_creator_jobs.get(job_id, {}).get("running", False))
-
-
-def set_creator_running(job_id: str, running: bool):
-    with tasks_lock:
-        if job_id in group_creator_jobs:
-            group_creator_jobs[job_id]["running"] = running
-
-
-def log_creator(job_id: str, msg: str, created_id: Optional[str] = None, err: Optional[str] = None):
-    with tasks_lock:
-        job = group_creator_jobs.get(job_id)
-        if not job:
-            return
-        job["last_event"] = msg
-        job["last_update"] = datetime.now().strftime("%H:%M:%S")
-        if created_id:
-            job["created_ids"].append(created_id)
-            job["created_count"] = len(job["created_ids"])
-        if err:
-            job["errors"].append(err)
-    append_panel_log(f"GC_JOB {job_id}", msg)
-
-
-def group_creator_loop(job_id: str):
-    with tasks_lock:
-        job = group_creator_jobs.get(job_id)
-        if not job:
-            return
-        cl: Client = job["client"]
-        count = int(job["count"])
-        title_tpl = str(job["title_template"])
-        target_name = str(job["target_name"])
-        usernames = list(job["usernames"])
-        send_ping = bool(job["send_ping"])
-        min_cd = float(job["min_cooldown"])
-        max_cd = float(job["max_cooldown"])
-
-    log_creator(job_id, f"Resolving {len(usernames)} username(s)...")
-    resolved_ids, failed_users = resolve_usernames_to_ids(cl, usernames)
-    if failed_users:
-        log_creator(job_id, f"Unresolved: {', '.join(failed_users)}", err="; ".join(failed_users))
-
-    if len(resolved_ids) < 2:
-        set_creator_running(job_id, False)
-        log_creator(
-            job_id,
-            f"Need >=2 valid usernames (resolved {len(resolved_ids)})",
-            err=f"Only resolved {len(resolved_ids)} user IDs from {usernames}",
-        )
-        return
-
-    log_creator(job_id, f"Resolved {len(resolved_ids)} users; creating {count} group(s)")
-
-    for idx in range(1, count + 1):
-        if not is_creator_running(job_id):
-            log_creator(job_id, "Stopped by user")
-            return
-
-        rendered_title = title_tpl.replace("{TARGET}", target_name).replace("{N}", str(idx)).strip()
-        if not rendered_title:
-            rendered_title = f"Group {idx}"
-
-        made = False
-        for attempt in range(1, MAX_RETRIES + 1):
-            if not is_creator_running(job_id):
-                return
-            try:
-                tid_str = _create_single_group(cl, rendered_title, resolved_ids, send_ping)
-                log_creator(job_id, f"Created {idx}/{count} -> {tid_str}", created_id=tid_str)
-                made = True
+            url = (getattr(info, "profile_pic_url_hd", None)
+                   or getattr(info, "profile_pic_url", None))
+            if url:
                 break
-            except Exception as exc:
-                err_short = f"#{idx} attempt {attempt}: {str(exc)[:55]}"
-                backoff = min(300, 35 * attempt + random.uniform(5, 15))
-                log_creator(job_id, f"Rate/API backoff {backoff:.0f}s ({str(exc)[:30]})", err=err_short)
-                slept = 0.0
-                while slept < backoff and is_creator_running(job_id):
-                    step = min(1.0, backoff - slept)
-                    time.sleep(step)
-                    slept += step
-
-        if not made and is_creator_running(job_id):
-            log_creator(job_id, f"Skipped group {idx}/{count} after retries")
-
-        if idx < count and is_creator_running(job_id):
-            delay = random.uniform(min_cd, max_cd)
-            log_creator(job_id, f"Cooldown {delay:.1f}s before group {idx + 1}/{count}")
-            slept = 0.0
-            while slept < delay and is_creator_running(job_id):
-                step = min(1.0, delay - slept)
-                time.sleep(step)
-                slept += step
-
-    set_creator_running(job_id, False)
-    with tasks_lock:
-        done_n = group_creator_jobs.get(job_id, {}).get("created_count", 0)
-    log_creator(job_id, f"Completed ({done_n}/{count} created)")
-
-
-# ======================== WORKER LOOP & MULTI-GC SENDER ========================
-
-def is_task_running(task_id: str) -> bool:
-    with tasks_lock:
-        return bool(active_tasks.get(task_id, {}).get("running", False))
-
-
-def set_task_running(task_id: str, running: bool):
-    with tasks_lock:
-        if task_id in active_tasks:
-            active_tasks[task_id]["running"] = running
-
-
-def log_task(task_id: str, msg: str):
-    with tasks_lock:
-        task = active_tasks.get(task_id)
-        if not task:
+        if not url:
+            detail = (str(last_exc).splitlines()[0][:150]
+                      if last_exc is not None and str(last_exc)
+                      else "no profile photo on that account / lookup failed")
+            self.client.direct_send(
+                f"⚠️ Couldn't fetch @{username}'s profile photo: {detail}",
+                thread_ids=[tid])
             return
-        task["last_event"] = msg
-        task["last_update"] = datetime.now().strftime("%H:%M:%S")
-    append_panel_log(f"TASK {task_id}", msg)
-
-
-def next_delay(speed_mode: str) -> float:
-    """Fast mode: 8-10 seconds. Slow mode: 50-60 seconds."""
-    if speed_mode == "fast":
-        return random.uniform(8.0, 10.0)
-    return random.uniform(50.0, 60.0)
-
-
-def _rename_thread_by_session(session_id: str, ua: str, tid_str: str, nc_title: str) -> tuple[bool, str]:
-    """Renames a single thread using WS socket (with REST fallback)."""
-    if not nc_title:
-        return True, ""
-    err_msg = ""
-
-    if IGRAPIWEB_AVAILABLE and make_ig_web_socket is not None:
-        sock = None
         try:
-            sock = make_ig_web_socket(sessionid=session_id, user_agent=ua)
-            for mode in ("dgw", "iris"):
+            path = self._download_image(str(url), f"pfp_{username}.jpg")
+            try:
+                self.client.direct_send_photo(path, thread_ids=[tid])
+            finally:
                 try:
-                    sock.connect(dm_receive=mode)
-                    break
-                except Exception:
-                    continue
-            _apply_sock_timeout(sock, 8.0)
-            sock.rename_group(str(tid_str), nc_title[:75])
-            return True, ""
-        except Exception as exc:
-            err_msg = str(exc)[:60]
-        finally:
-            if sock is not None:
-                try:
-                    sock.disconnect()
-                except Exception:
+                    path.unlink()
+                except OSError:
                     pass
-
-    try:
-        resp = requests.post(
-            f"https://www.instagram.com/api/v1/direct_v2/threads/{tid_str}/update_title/",
-            headers={
-                "User-Agent": ua,
-                "X-IG-App-ID": "936619743392459",
-                "Referer": f"https://www.instagram.com/direct/t/{tid_str}/",
-            },
-            cookies={"sessionid": session_id},
-            data={"title": nc_title[:75]},
-            timeout=10,
-        )
-        if resp.status_code in (200, 201):
-            return True, ""
-        err_msg = f"{err_msg}; HTTP {resp.status_code}".strip("; ")
-    except Exception as exc:
-        err_msg = f"{err_msg}; {str(exc)[:50]}".strip("; ")
-
-    return False, err_msg
-
-
-def _do_nc_after_send(
-    task_id: str,
-    cl: Optional[Client],
-    session_id: Optional[str],
-    ua: str,
-    tid_str: str,
-    nc_title: str,
-):
-    if not nc_title or not is_task_running(task_id):
-        return
-    if cl is not None:
-        try:
-            cl.direct_thread_update_title(int(tid_str), nc_title)
-            log_task(task_id, f"NC updated {tid_str} -> {nc_title[:28]}")
+            self.client.direct_send(f"📸 @{username}'s profile photo",
+                                    thread_ids=[tid])
         except Exception as exc:
-            log_task(task_id, f"NC err {tid_str}: {str(exc)[:40]}")
-    elif session_id:
-        ok, err = _rename_thread_by_session(session_id, ua, tid_str, nc_title)
-        if ok:
-            log_task(task_id, f"NC updated {tid_str} -> {nc_title[:28]}")
-        else:
-            log_task(task_id, f"NC err {tid_str}: {err[:40]}")
+            self.client.direct_send(
+                f"⚠️ @{username}'s photo send failed "
+                f"({str(exc).splitlines()[0][:120] if str(exc) else exc}) - "
+                f"direct link: {url}",
+                thread_ids=[tid])
 
-
-def worker_loop(task_id: str):
-    global GLOBAL_MESSAGES_SENT
-    with tasks_lock:
-        task = active_tasks.get(task_id)
-        if not task:
-            return
-        cl: Optional[Client] = task.get("client")
-        session_id: Optional[str] = task.get("session_id")
-        ua: str = task.get("ua") or random.choice(WS_UA_POOL)
-        thread_ids = list(task["thread_ids"])
-        target_name = task["target_name"]
-        speed_mode = task.get("speed_mode", "slow")
-        use_nc = bool(task.get("use_nc", True))
-
-    single_line_tpl = get_active_single_line_template()
-    title_tpl = get_active_group_title_template()
-    raw_nc = title_tpl.replace("{TARGET}", target_name).strip() or target_name.strip()
-    nc_title = format_nc_title(raw_nc) if (use_nc and raw_nc) else ""
-    round_num = 0
-
-    while is_task_running(task_id):
+    def execute_gc_action(self, kind: str, username: str,
+                          thread_id: int | None = None) -> None:
+        tid = int(thread_id or self.thread_id)
+        """GC membership/admin actions. !add uses a verified instagrapi
+        method. Kick / giveadmin / removeadmin have NO instagrapi method,
+        so they use the direct_v2 endpoints from Instagram's own Direct
+        endpoint family (remove_users/, add_admins/, remove_admins/ -
+        the same family as the verified add_user/). If Instagram rejects
+        one (e.g. the bot is not a GC admin), the failure is reported in
+        the GC instead of crashing or pretending it worked."""
         try:
-            round_num += 1
-            nc_label = "NC:ON" if use_nc else "NC:OFF"
-            log_task(task_id, f"Round {round_num} started ({speed_mode}, {nc_label})")
-            for tid_str in thread_ids:
-                if not is_task_running(task_id):
-                    break
-
-                expanded_msg = build_expanded_message(single_line_tpl, target_name)
-                subtle_link = make_subtle_z_link()
-                payload = (
-                    f"{subtle_link}\n\n{expanded_msg}"
-                    if random.choice([True, False])
-                    else f"{expanded_msg}\n\n{subtle_link}"
-                )
-
-                sent = False
-                for attempt in range(1, MAX_RETRIES + 1):
-                    if not is_task_running(task_id):
-                        break
-                    try:
-                        if cl is not None:
-                            cl.direct_send(payload, thread_ids=[int(tid_str)])
-                            sent = True
-                        elif session_id:
-                            s_ok, _, s_err = _send_and_rename_ws_gc(
-                                session_id=session_id,
-                                ua=ua,
-                                tid_str=tid_str,
-                                text_body=payload,
-                                nc_title=None,
-                            )
-                            if not s_ok:
-                                raise RuntimeError(s_err or "send failed")
-                            sent = True
-                        else:
-                            raise RuntimeError("No sender client or session")
-
-                        with tasks_lock:
-                            GLOBAL_MESSAGES_SENT += 1
-                            if task_id in active_tasks:
-                                active_tasks[task_id]["msg_count"] += 1
-                        log_task(task_id, f"Sent to {tid_str}")
-                        break
-                    except Exception as exc:
-                        wait = 30 * attempt
-                        log_task(task_id, f"Retry {attempt}/{MAX_RETRIES} ({str(exc)[:35]}) in {wait}s")
-                        time.sleep(wait)
-
-                if sent and use_nc and nc_title and is_task_running(task_id):
-                    _do_nc_after_send(task_id, cl, session_id, ua, tid_str, nc_title)
-                elif not sent and is_task_running(task_id):
-                    log_task(task_id, f"Skipped thread {tid_str} after retries")
-
-                delay = next_delay(speed_mode)
-                log_task(task_id, f"Cooldown {delay:.1f}s ({speed_mode})")
-                slept = 0.0
-                while slept < delay and is_task_running(task_id):
-                    step = min(1.0, delay - slept)
-                    time.sleep(step)
-                    slept += step
+            uid = int(self.client.user_id_from_username(username))
         except Exception as exc:
-            log_task(task_id, f"Loop error: {str(exc)[:40]} (resting 60s)")
-            time.sleep(60)
-
-    log_task(task_id, "Stopped")
-
-
-def is_multi_gc_running(job_id: str) -> bool:
-    with tasks_lock:
-        return bool(multi_gc_jobs.get(job_id, {}).get("running", False))
-
-
-def set_multi_gc_running(job_id: str, running: bool):
-    with tasks_lock:
-        if job_id in multi_gc_jobs:
-            multi_gc_jobs[job_id]["running"] = running
-
-
-def log_multi_gc(job_id: str, msg: str, sent_inc: int = 0, rename_inc: int = 0):
-    global GLOBAL_MESSAGES_SENT
-    with tasks_lock:
-        job = multi_gc_jobs.get(job_id)
-        if not job:
+            self.client.direct_send(
+                f"⚠️ Couldn't find user @{username} ({exc})", thread_ids=[tid])
             return
-        if sent_inc > 0:
-            job["msg_count"] += sent_inc
-            GLOBAL_MESSAGES_SENT += sent_inc
-        if rename_inc > 0:
-            job["rename_count"] += rename_inc
-        job["last_event"] = msg
-        job["last_update"] = datetime.now().strftime("%H:%M:%S")
-    append_panel_log(f"MGC {job_id}", msg)
-
-
-def _send_and_rename_ws_gc(session_id: str, ua: str, tid_str: str, text_body: str, nc_title: Optional[str]) -> tuple[bool, bool, str]:
-    """Sends text and optionally renames GC using WS socket (with REST fallback for send & rename)."""
-    sent_ok = False
-    renamed_ok = False
-    err_msg = ""
-
-    if IGRAPIWEB_AVAILABLE and make_ig_web_socket is not None:
-        sock = None
+        label = {"thread_add_user": f"added @{username} to the GC ✅",
+                 "thread_remove_user": f"removed @{username} from the GC ✅",
+                 "thread_promote_admin": f"@{username} is now a GC admin 👑✅",
+                 "thread_demote_admin": f"@{username} is no longer a GC admin ✅"}[kind]
         try:
-            sock = make_ig_web_socket(sessionid=session_id, user_agent=ua)
-            for mode in ("dgw", "iris"):
-                try:
-                    sock.connect(dm_receive=mode)
-                    break
-                except Exception:
-                    continue
-            _apply_sock_timeout(sock, 8.0)
-            res = sock.send_message(str(tid_str), {"text": text_body})
-            if isinstance(res, dict) and (res.get("ok") is True or "message_id" in str(res)):
-                sent_ok = True
+            if kind == "thread_add_user":
+                ok = self.client.direct_thread_add_users(tid, [uid])
+            elif kind == "thread_remove_user":
+                ok = self._private_thread_action("remove_users", uid, tid)
+            elif kind == "thread_promote_admin":
+                ok = self._private_thread_action("add_admins", uid, tid)
             else:
-                sent_ok = True
+                ok = self._private_thread_action("remove_admins", uid, tid)
+            if not ok:
+                raise RuntimeError("Instagram returned a non-ok status")
+            self.client.direct_send(label, thread_ids=[tid])
         except Exception as exc:
-            err_msg = str(exc)[:80]
-        finally:
-            if nc_title and sock is not None:
-                try:
-                    sock.rename_group(str(tid_str), nc_title[:75])
-                    renamed_ok = True
+            self.client.direct_send(self._friendly_gc_error(kind, username, exc),
+                                    thread_ids=[tid])
+
+    @staticmethod
+    def _friendly_gc_error(kind: str, username: str, exc: Exception) -> str:
+        raw = str(exc)
+        if "1545037" in raw or "Not everyone can be added" in raw:
+            # Per RP (2026-11-14): what decides this is the TARGET's own
+            # privacy setting ("who can add me to group chats"), NOT whether
+            # they follow the bot. Users on the default setting can be
+            # added by anyone; users who restricted it cannot be added.
+            return (f"⚠️ Couldn't add @{username}: THEIR privacy setting "
+                    "doesn't allow being added to group chats. Instagram "
+                    "lets every user control who can add them to a GC, and "
+                    f"@{username} has that restricted - so Instagram refused "
+                    "the add. Anyone on the default setting can be added "
+                    "normally; this is not a bot problem.")
+        if "not_admin" in raw:
+            return ("⚠️ @prvrkengluckyleng is not an admin of this GC - group "
+                    "actions (kick / admin changes) need GC admin. "
+                    "Make the bot an admin in the group settings, "
+                    "then try again.")
+        if "404" in raw:
+            return (f"⚠️ Instagram's API doesn't offer that action "
+                    f"(tried for @{username}, got 404). Do it from the group "
+                    "settings in the Instagram app instead.")
+        if "403" in raw:
+            return (f"⚠️ Instagram refused that for @{username} (403). "
+                    "Usual cause: @prvrkengluckyleng is not an admin of this GC.")
+        short = raw.splitlines()[0][:180] if raw else exc.__class__.__name__
+        return (f"⚠️ Couldn't do that for @{username}: {short} "
+                "(usual cause: @prvrkengluckyleng is not a GC admin)")
+
+    def _private_thread_action(self, action: str, uid: int,
+                               thread_id: int | None = None) -> bool:
+        tid = int(thread_id or self.thread_id)
+        # All three thread-membership actions live in the SAME direct_v2
+        # endpoint family, listed together in Instagram's Direct endpoint
+        # catalog next to the verified add_user/:
+        #   remove_users/   (kick)        <- plural; singular 404'd live
+        #   add_admins/     (giveadmin)   <- replaces the promote_admin guess
+        #   remove_admins/  (removeadmin) <- replaces the demote_admin guess
+        # All take the add_user payload shape: user_ids as a JSON list.
+        # (The bot itself must be a GC admin for these to succeed; if it
+        # isn't, Instagram answers 403 and the GC gets that explanation.)
+        endpoint = f"direct_v2/threads/{tid}/{action}/"
+        data = {"_uuid": getattr(self.client, "uuid", ""),
+                "user_ids": json.dumps([str(uid)])}
+        result = self.client.private_request(endpoint, data=data, with_signature=False)
+        return isinstance(result, dict) and result.get("status", "ok") == "ok"
+
+    def start_dsay_loop(self, task: dict) -> None:
+        """Start this bot's !dsay loop for the task's GC in a
+        background thread (the poll loop must stay free to react /
+        take !stop). One loop per run per GC."""
+        run_id = task.get("run_id")
+        loops = getattr(self, "_dsay_loops", None)
+        if loops is None:
+            loops = self._dsay_loops = {}
+        alive = loops.get(run_id)
+        if alive is not None and alive.is_alive():
+            return  # already looping this run
+        self._dsay_run_id = run_id  # legacy marker (latest run)
+        thread = threading.Thread(
+            target=self._dsay_loop, args=(task,), daemon=True,
+            name=f"dsay-{run_id}-{self.bot_label or 'bot'}")
+        loops[run_id] = thread
+        self._dsay_thread = thread
+        thread.start()
+
+    def _dsay_loop(self, task: dict) -> None:
+        run_id = task.get("run_id")
+        tid = int(task.get("thread_id") or self.thread_id)
+        gc = self.engine.gc_state(tid)
+        text = task.get("text", "")
+        max_sends = int(task.get("max_sends", DSAY_MAX_SENDS))
+        interval = float(task.get("interval_seconds", DSAY_INTERVAL_MS / 1000))
+        sends = 0
+        while sends < max_sends:
+            if self.stop_event.is_set() or gc.dsay_run_id != run_id:
+                break  # !stop in THIS GC, or a newer !dsay there took over
+            target = self._latest_message(tid)
+            try:
+                if target is not None:
+                    # Slide (swipe-reply) on the newest message, whoever
+                    # sent it - instagrapi sets replied_to_* from this.
+                    self.client.direct_send(
+                        text, thread_ids=[tid],
+                        reply_to_message=target)
+                else:
+                    self.client.direct_send(text, thread_ids=[tid])
+            except Exception:
+                try:  # slide failed -> fall back to a plain send
+                    self.client.direct_send(text, thread_ids=[tid])
                 except Exception as exc:
-                    err_msg = f"{err_msg}; nc:{str(exc)[:50]}".strip("; ")
-            if sock is not None:
+                    print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] dsay send failed (GC {tid}): {exc}")
+                    break
+            sends += 1
+            if sends < max_sends:
+                time.sleep(interval)
+        print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] dsay run {run_id} on {self.bot_label or 'this bot'} "
+              f"in GC {tid}: {sends} sends done")
+
+    def _latest_message(self, thread_id: int | None = None):
+        """Newest message in that GC not sent by THIS bot account: the
+        slide target. (Thread messages come newest-first.)"""
+        try:
+            thread = self.client.direct_thread(
+                int(thread_id or self.thread_id), amount=5)
+            msgs = getattr(thread, "messages", []) or []
+            for m in msgs:
+                if not getattr(m, "is_sent_by_viewer", False):
+                    return m
+            return msgs[0] if msgs else None
+        except Exception:
+            return None
+
+    # -- inbox watcher (Bot 1: catches !active in brand-new GCs) ----------
+
+    def _watcher_tick(self) -> None:
+        """One inbox scan: a GC the fleet is not polling yet whose
+        latest message is !active from the owner / a bot admin gets
+        activated for the whole fleet, with the confirmation posted
+        there. Lightweight: one inbox fetch per tick."""
+        if self.fleet is None or self.role != "main":
+            return
+        inbox = getattr(self.client, "inbox_threads", None)
+        if inbox is None:
+            return
+        try:
+            threads = inbox() or []
+        except Exception:
+            return
+        active = set(self.fleet.active_thread_ids())
+        for t in threads:
+            try:
+                tid = int(getattr(t, "thread_id", 0) or 0)
+                if not tid or tid in active:
+                    continue
+                if (getattr(t, "last_text", "") or "").strip().lower() \
+                        != "!active":
+                    continue
+                users = getattr(t, "users", {}) or {}
+                sender = users.get(int(getattr(t, "last_sender", 0) or 0), "")
+                if not sender or not (self.engine.is_owner(sender)
+                                      or self.engine.is_admin(sender)):
+                    continue
+                self.fleet.activate_thread(tid, getattr(t, "title", "") or "")
+                active.add(tid)
                 try:
-                    sock.disconnect()
+                    self.client.direct_send("✅ Bot activated in this GC",
+                                            thread_ids=[tid])
                 except Exception:
                     pass
+                print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] activated GC {tid} "
+                      f"(!active from @{sender})")
+            except Exception:
+                continue
 
-    if not sent_ok:
+    def _watcher_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                self._watcher_tick()
+            except Exception:
+                pass  # the watcher must never take the bot down
+            self.stop_event.wait(WATCHER_SECONDS)
+
+    # -- main loop ----------------------------------------------------------
+
+    def run_forever(self) -> None:
+        if self.start_delay:
+            self.stop_event.wait(self.start_delay)
+        label = self.bot_label or f"@{BOT_USERNAME}"
+        tids = self.active_thread_ids()
+        print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] {label} live in {len(tids)} GC(s) {tids} "
+              f"(poll every {self.poll_seconds}s). Ctrl+C to stop.")
+        # The slider relay runs on its own thread beside the poll loop.
+        threading.Thread(target=self._relay_loop, daemon=True,
+                         name=f"relay-{label}").start()
+        if self.role == "main":
+            threading.Thread(target=self._watcher_loop, daemon=True,
+                             name=f"watcher-{label}").start()
+        while not self.stop_event.is_set():
+            round_fresh = 0
+            round_ok = True
+            for tid in self.active_thread_ids():
+                ctx = self._ctx(tid)
+                if ctx["disabled"]:
+                    continue
+                try:
+                    self.poll_once(tid)
+                    round_fresh += getattr(self, "last_poll_fresh", 0)
+                except KeyboardInterrupt:
+                    raise
+                except Exception as exc:  # keep a long-running bot alive
+                    round_ok = False
+                    if not ctx["baseline"]:
+                        # Never once fetched this GC: this bot is
+                        # probably not a member. A few tries, then
+                        # skip it cleanly instead of erroring forever.
+                        ctx["fails"] = ctx.get("fails", 0) + 1
+                        if ctx["fails"] >= 3:
+                            ctx["disabled"] = True
+                            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] {label}: GC {tid} can't be "
+                                  f"fetched (not a member?) - skipping it")
+                            continue
+                    self._poll_fail_streak = \
+                        getattr(self, "_poll_fail_streak", 0) + 1
+                    err = (f"{exc.__class__.__name__}: "
+                           f"{str(exc).splitlines()[0][:160] if str(exc) else ''}")
+                    if err != getattr(self, "_last_poll_error", ""):
+                        self._last_poll_error = err
+                        print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] poll failed ({label}, GC {tid}): "
+                              f"{err} (same error will not be re-printed)")
+            if round_ok:
+                _streak = getattr(self, "_poll_fail_streak", 0)
+                if _streak >= 5:
+                    print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] poll back ({label}) after "
+                          f"{_streak} failed tries ✅")
+                self._poll_fail_streak = 0
+                self._last_poll_error = ""
+            # Adaptive speed (maxed out, RP 2026-11-18): while any GC's
+            # slider or a slide lock is ON the poll floor is 0.2s, and
+            # whenever a poll actually found new activity the next
+            # round comes after just 0.05s - back-to-back polling
+            # while a GC is hot, calm when quiet.
+            wait = self.poll_seconds
+            for tid in self.active_thread_ids():
+                gc = self.engine.gc_state(tid)
+                if gc.slider_text or gc.slide_targets:
+                    wait = min(wait, 0.2)
+                    break
+            if round_fresh:
+                wait = min(wait, 0.05)
+            self.stop_event.wait(wait)
+
+
+def build_client(sessionid: str, expected_username: str | None = None):
+    """WEB edition: igrapiweb client logged in by a WEB sessionid.
+    Same contract as the instagrapi edition: returns (client,
+    username); with expected_username set (the MAIN bot), any other
+    account's session is refused."""
+    client = WebBotClient(sessionid)
+    username = client.username
+    if expected_username:
+        if username and username.lower() != expected_username.lower():
+            raise SystemExit(
+                f"That session logs in as @{username}, not "
+                f"@{expected_username}. The main bot must run on its "
+                "own account's session - exiting.")
+        if not username:
+            # Username not scraped from the page: fall back to the
+            # session's user id, which for the main bot is a known
+            # constant (@prvrkengluckyleng = 33572921879, from its verified
+            # mobile login). Any other id is refused as Bot 1.
+            if int(client.user_id or 0) != 33572921879:
+                raise SystemExit(
+                    "That session's user id does not match the main "
+                    "bot account (@prvrkengluckyleng) and its username could not "
+                    "be confirmed - refusing to run it as Bot 1.")
+            username = expected_username
+            print("[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] main-bot identity confirmed by user id "
+                  "(username not scraped)")
+    print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] logged in as @{username} \u2705 (web)")
+    return client, username
+
+
+import uuid as _uuid
+
+try:
+    from igrapiweb.protocol import _UA as _WEB_UA
+except Exception:  # library layout changed - a plain browser UA works too
+    _WEB_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+               "AppleWebKit/537.36 (KHTML, like Gecko) "
+               "Chrome/126.0.0.0 Safari/537.36")
+
+
+class _WebSessionShim:
+    """A requests.Session-shaped facade over the web client's cookie
+    dict, for the two places the runner touches client.private
+    directly (image downloads)."""
+
+    def __init__(self, sock):
+        self._sock = sock
+        self.cookies = sock.cookies  # plain dict: .get() works
+
+    def get(self, url, timeout=30):
+        import requests
+        return requests.get(url, timeout=timeout)
+
+    def post(self, url, data=None, headers=None, timeout=30):
+        import requests
+        jar = {k: v for k, v in self._sock.cookies.items() if v}
+        return requests.post(url, data=data or {}, headers=headers or {},
+                             cookies=jar, timeout=timeout)
+
+
+class WebBotClient:
+    """The instagrapi-shaped client surface the runner was built
+    against, implemented on igrapiweb (Instagram WEB stack):
+    sends/quotes/reactions via the web GraphQL mutations the site
+    itself fires, group actions via igrapiweb's group mutations,
+    thread fetches via the web direct_v2 API, realtime echoes over
+    the DGW socket (used to recover created item ids)."""
+
+    def __init__(self, sessionid: str):
+        # macOS python.org builds ship an empty OpenSSL trust store,
+        # which kills the realtime websocket with
+        # CERTIFICATE_VERIFY_FAILED. Point the default SSL context
+        # at certifi's bundle - always present (requests needs it).
         try:
-            resp = requests.post(
-                "https://www.instagram.com/api/v1/direct_v2/threads/broadcast/text/",
+            import certifi
+            os.environ.setdefault("SSL_CERT_FILE", certifi.where())
+        except Exception:
+            pass
+        try:
+            from igrapiweb import make_ig_web_socket
+            from igrapiweb import webapi as webapi_module
+        except ImportError as exc:
+            raise SystemExit(
+                "igrapiweb is not installed - run: pip install igrapiweb"
+            ) from exc
+        self._webapi = webapi_module
+        proxy = (globals().get("PROXY") or "").strip() \
+            or os.environ.get("IG_PROXY") or None
+        # A pasted entry can be a bare sessionid OR a full browser
+        # Cookie header ("sessionid=...; ds_user_id=...; csrftoken=
+        # ...; mid=...; ig_did=..."). The full set carries the device
+        # cookies www's API layer expects - a bare sessionid can load
+        # pages yet get 302s from api/v1. Auto-detect and use it.
+        if "sessionid=" in sessionid:
+            cookies = {}
+            for part in sessionid.split(";"):
+                if "=" in part:
+                    k, v = part.strip().split("=", 1)
+                    if k and v:
+                        cookies[k] = v
+            if cookies.get("sessionid"):
+                print("[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  LOGIN] using a full browser cookie set "
+                      f"({len(cookies)} cookies)")
+                self.sock = make_ig_web_socket(cookies=cookies,
+                                               proxy=proxy)
+            else:
+                self.sock = make_ig_web_socket(sessionid=sessionid,
+                                               proxy=proxy)
+        else:
+            self.sock = make_ig_web_socket(sessionid=sessionid,
+                                           proxy=proxy)
+        self.uuid = str(_uuid.uuid4())
+        raw_id = str(self.sock.user.get("id") or "")
+        self.user_id = int(raw_id) if raw_id.isdigit() else 0
+        if not self.user_id:
+            raise SystemExit(
+                "That sessionid yielded no user id - this edition needs "
+                "a WEB sessionid (from a browser at instagram.com).")
+        self.username = self._verify_identity()
+        self._pk_to_username: dict[int, str] = {self.user_id: self.username}
+        self._mobile_fetch_noted = False
+        self._socket_live = False
+        self._mobile_first = False
+        # Group-action meta captured from MY OWN thread fetches (the
+        # mobile host serves them; the library's meta call hits the
+        # walled www host and returns empty - that false-empty meta
+        # is what made !kick claim "not admin" and !add misfire).
+        # Per-thread meta (Multi-GC fix, 2026-11-28): keyed by the
+        # legacy thread_id -> {"v2": msys id, "admins": set, "eimu":
+        # {username: eimu}}. Single shared slots mixed GC A's meta
+        # into GC B's group actions once several GCs were polled.
+        self._thread_meta: dict[int, dict] = {}
+        self._known_item_ids: set = set()
+        self._known_mids: set = set()
+        self._mid_by_item: dict[str, str] = {}
+        self._own_item_ids: list[str] = []
+        self.sock.ev.on("messages.upsert", self._on_upsert)
+        self.private = _WebSessionShim(self.sock)
+        # Realtime pipes: own-send echoes (item-id recovery) and the
+        # reaction fallback channel. A connect failure degrades
+        # those two, nothing else - sends ride the GraphQL HTTP
+        # path and id recovery falls back to thread fetches - so
+        # warn and continue instead of killing a logged-in bot.
+        try:
+            self.sock.connect()
+            self._socket_live = True
+        except Exception as exc:
+            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] realtime socket connect failed ({exc}) "
+                  "- continuing without live echoes.")
+
+    def _web_headers(self, referer="https://www.instagram.com/direct/inbox/"):
+        """The full header fingerprint www's own frontend sends -
+        api/v1 answers from this stack get 429/302 when requests
+        arrive with a thin header set, however valid the session."""
+        cookies = self.sock.cookies
+        return {"User-Agent": _WEB_UA,
+                "X-IG-App-ID": "1217981644879628",
+                "X-CSRFToken": cookies.get("csrftoken", ""),
+                "X-ASBD-ID": "129477",
+                "X-IG-WWW-Claim": "0",
+                "X-Requested-With": "XMLHttpRequest",
+                "Accept": "*/*",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Sec-Fetch-Dest": "empty",
+                "Sec-Fetch-Mode": "cors",
+                "Sec-Fetch-Site": "same-origin",
+                "Referer": referer}
+
+    def _plain_get(self, path, params=None):
+        """GET on www with the full web header fingerprint; raises
+        with the RAW status/body so log lines show Instagram's
+        actual answer."""
+        import requests
+        cookies = self.sock.cookies
+        resp = requests.get(
+            "https://www.instagram.com" + path,
+            params=params or {},
+            headers=self._web_headers(),
+            cookies={k: v for k, v in cookies.items() if v},
+            proxies=({"https": self.sock.proxy, "http": self.sock.proxy}
+                     if self.sock.proxy else None),
+            timeout=25, allow_redirects=False)
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"HTTP {resp.status_code}: "
+                + " ".join(resp.text[:140].split()))
+        return resp.json() or {}
+
+    def _scrape_username(self) -> str:
+        """Find this account's username in the logged-in inbox page
+        HTML: the username printed nearest the account's own user
+        id. Pure page data - no api/v1 involved."""
+        import re as _re
+        from collections import Counter
+        import requests
+        cookies = self.sock.cookies
+        try:
+            resp = requests.get(
+                "https://www.instagram.com/direct/inbox/",
+                headers={"User-Agent": _WEB_UA},
+                cookies={k: v for k, v in cookies.items() if v},
+                proxies=({"https": self.sock.proxy,
+                          "http": self.sock.proxy}
+                         if self.sock.proxy else None),
+                timeout=25, allow_redirects=False)
+        except Exception:
+            return ""
+        if resp.status_code != 200:
+            return ""
+        html = resp.text or ""
+        pk = str(self.user_id)
+        pat = _re.compile(
+            r'\\?"username\\?"\s*:\s*\\?"([A-Za-z0-9._]{1,30})\\?"')
+        hits = []
+        start = 0
+        while True:
+            i = html.find(pk, start)
+            if i < 0:
+                break
+            window = html[max(0, i - 700): i + 700]
+            hits.extend(pat.findall(window))
+            start = i + len(pk)
+        if not hits:
+            return ""
+        return Counter(hits).most_common(1)[0][0]
+
+    def _verify_identity(self) -> str:
+        """Prove the web session and learn the username WITHOUT
+        depending on the api/v1 identity endpoints: those have
+        answered 429/302 for days on end (a pattern flag, not a
+        normal cooldown) while www happily serves the same session
+        its logged-in pages. Proof = the inbox page's token bundle
+        (fb_dtsg is only served to logged-in sessions). api/v1 is
+        still tried once as a bonus; its refusal no longer kills a
+        session the web layer has already accepted."""
+        from igrapiweb.webapi import ensure_csrftoken
+        from igrapiweb.graphql import web_graphql_scrape_tokens
+        cookies = self.sock.cookies
+        try:
+            ensure_csrftoken(cookies, proxy=self.sock.proxy)
+        except Exception:
+            pass
+
+        tokens = {}
+        try:
+            tokens = web_graphql_scrape_tokens(
+                cookies, proxy=self.sock.proxy) or {}
+        except Exception as exc:
+            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  LOGIN] page-token scrape failed: {exc}")
+        web_proven = bool(tokens.get("fb_dtsg"))
+        if web_proven:
+            print("[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  LOGIN] web session confirmed - www serves this "
+                  "session its logged-in inbox page")
+
+        username = self._scrape_username() if web_proven else ""
+        if username:
+            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  LOGIN] username from the inbox page: @{username}")
+            return username
+
+        # Bonus: one api/v1 attempt with the full fingerprint.
+        api_error = ""
+        try:
+            body = self._plain_get(f"/api/v1/users/{self.user_id}/info/")
+            username = ((body.get("user") or {}).get("username")) or ""
+        except Exception as exc:
+            api_error = str(exc)
+        if username:
+            return username
+        if web_proven:
+            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  LOGIN] api/v1 identity unavailable ({api_error}) "
+                  "- continuing on the web-session proof; identity is "
+                  "anchored to the session's user id")
+            return ""
+        detail = f"api/v1 said: {api_error}" if api_error else \
+            "the inbox page carried no login tokens"
+        raise SystemExit(
+            "Couldn't verify that web session - www did not accept "
+            f"it as a web login at all ({detail}). The session is "
+            "most likely expired, or not a browser session for this "
+            "stack.")
+
+    # -- realtime bookkeeping ---------------------------------------------------
+
+    def _on_upsert(self, evt) -> None:
+        try:
+            for m in (evt or {}).get("messages") or []:
+                key = m.get("key") or {}
+                raw = m.get("message") or {}
+                iid = str(key.get("id") or raw.get("item_id") or "")
+                mid = raw.get("message_id")
+                if iid and mid:
+                    self._mid_by_item[iid] = str(mid)
+                    if len(self._mid_by_item) > 2000:
+                        for k in list(self._mid_by_item)[:1000]:
+                            del self._mid_by_item[k]
+                if key.get("fromMe") and iid:
+                    self._own_item_ids.append(iid)
+                    if len(self._own_item_ids) > 500:
+                        del self._own_item_ids[:250]
+        except Exception:
+            pass  # bookkeeping must never break the socket thread
+
+    # -- identity -----------------------------------------------------------------
+
+    def user_id_from_username(self, username: str) -> int:
+        # Resolution order matters (live failure, 2026-11-28): the
+        # library's resolve_user_id asks www's api/v1 - the walled
+        # host - so !add/!kick died at "Couldn't find user" before
+        # any group action ran. Own caches and the mobile host first;
+        # www is only the last resort.
+        pk = self._resolve_pk_any(username)
+        if not pk:
+            raise RuntimeError(f"user not found: {username}")
+        return int(pk)
+
+    def user_info_by_username(self, username: str):
+        info = self.sock.get_user(username) or {}
+        url = info.get("profile_pic_url")
+        pk = info.get("pk")
+        return SimpleNamespace(
+            pk=int(pk) if str(pk or "").isdigit() else 0,
+            username=info.get("username") or username,
+            profile_pic_url_hd=url, profile_pic_url=url)
+
+    # -- thread fetch ----------------------------------------------------------------
+
+    def _media_ns(self, m):
+        if not isinstance(m, dict):
+            return None
+        candidates = ((m.get("image_versions2") or {}).get("candidates")) or []
+        cand_ns = [SimpleNamespace(url=c.get("url"), width=c.get("width", 0),
+                                   height=c.get("height", 0))
+                   for c in candidates if isinstance(c, dict)]
+        thumb = m.get("thumbnail_url") or m.get("media_url")
+        if not thumb and cand_ns:
+            thumb = max(cand_ns,
+                        key=lambda c: (c.width or 0) * (c.height or 0)).url
+        return SimpleNamespace(
+            media_type=m.get("media_type", 1), thumbnail_url=thumb,
+            image_versions2=SimpleNamespace(candidates=cand_ns)
+            if cand_ns else None)
+
+    def _to_message(self, d, viewer_pk: int, id_to_pk: dict, depth: int = 0):
+        if not isinstance(d, dict):
+            return None
+        raw_uid = d.get("user_id")
+        uid = int(raw_uid) if str(raw_uid or "").isdigit() else 0
+        if id_to_pk and str(raw_uid) in id_to_pk:
+            uid = id_to_pk[str(raw_uid)]
+        ts = None
+        if d.get("timestamp"):
+            try:
+                ts = datetime.fromtimestamp(int(d["timestamp"]) / 1_000_000)
+            except Exception:
+                ts = None
+        _iid = str(d.get("item_id") or d.get("id") or "")
+        if _iid:
+            self._known_item_ids.add(_iid)
+        if _iid and d.get("message_id"):
+            self._mid_by_item[_iid] = str(d["message_id"])
+            self._known_mids.add(str(d["message_id"]))
+        reply = None
+        if depth == 0 and isinstance(d.get("replied_to_message"), dict):
+            reply = self._to_message(d["replied_to_message"], viewer_pk,
+                                     id_to_pk, depth + 1)
+        visual = d.get("visual_media")
+        return SimpleNamespace(
+            id=_iid, user_id=uid,
+            text=d.get("text"), item_type=d.get("item_type"),
+            timestamp=ts, client_context=d.get("client_context"),
+            is_sent_by_viewer=(uid == viewer_pk),
+            media=self._media_ns(d.get("media")),
+            media_share=self._media_ns(d.get("media_share")),
+            visual_media=SimpleNamespace(
+                media=self._media_ns(visual.get("media")))
+            if isinstance(visual, dict) else None,
+            reply=reply)
+
+    def _bearer(self) -> str:
+        """The session-token Authorization header instagrapi builds
+        for the mobile API (verified in its source): Bearer IGT:2:
+        + base64 of the session's own ds_user_id/sessionid pair."""
+        import base64
+        import json as _json
+        cookies = self.sock.cookies
+        payload = {"ds_user_id": str(cookies.get("ds_user_id")
+                                     or self.user_id),
+                   "sessionid": cookies.get("sessionid") or "",
+                   "should_use_header_over_cookies": True}
+        return "Bearer IGT:2:" + base64.b64encode(
+            _json.dumps(payload).encode()).decode()
+
+    def inbox_threads(self, limit: int = 20) -> list:
+        """Recent inbox threads for Bot 1's !active watcher: each
+        entry carries the thread id, title, member usernames by pk,
+        and the LATEST item's text + sender pk. Same two-host pattern
+        as the thread fetch (mobile host first once it has won).
+        Never raises - the watcher treats any failure as "nothing
+        new"."""
+        import requests
+        cookies = {k: v for k, v in self.sock.cookies.items() if v}
+        proxies = ({"https": self.sock.proxy, "http": self.sock.proxy}
+                   if self.sock.proxy else None)
+        params = {"visual_message_return_type": "unseen",
+                  "thread_message_limit": 5, "limit": int(limit),
+                  "persistentBadging": "true"}
+
+        def via_mobile():
+            resp = requests.get(
+                "https://i.instagram.com/api/v1/direct_v2/inbox/",
+                params=params,
                 headers={
-                    "User-Agent": ua,
+                    "User-Agent": "Instagram 449.0.0.52.84 Android "
+                                  "(34/14; 480dpi; 1344x2992; "
+                                  "Google/google; Pixel 8 Pro; husky; "
+                                  "husky; en_US; 1079242191)",
                     "X-IG-App-ID": "936619743392459",
-                    "Referer": f"https://www.instagram.com/direct/t/{tid_str}/",
-                },
-                cookies={"sessionid": session_id},
-                data={"thread_ids": f"[{tid_str}]", "text": text_body},
-                timeout=10,
-            )
-            if resp.status_code in (200, 201):
-                sent_ok = True
-                err_msg = ""
-            else:
-                err_msg = f"HTTP {resp.status_code}"
-        except Exception as exc:
-            err_msg = str(exc)[:80]
-
-    if nc_title and not renamed_ok:
-        r_ok, r_err = _rename_thread_by_session(session_id, ua, tid_str, nc_title)
-        if r_ok:
-            renamed_ok = True
-            err_msg = ""
-        elif r_err:
-            err_msg = f"{err_msg}; nc:{r_err}".strip("; ")
-
-    return sent_ok, renamed_ok, err_msg
-
-
-def multi_gc_loop(job_id: str):
-    """Sends text to each GC, optionally changes that GC's name right after sending, then waits 8-10s (fast) or 50-60s (slow)."""
-    with tasks_lock:
-        job = multi_gc_jobs.get(job_id)
-        if not job:
-            return
-        cl: Optional[Client] = job.get("client")
-        session_id: Optional[str] = job.get("session_id")
-        ua: str = job.get("ua") or random.choice(WS_UA_POOL)
-        thread_ids = list(job["thread_ids"])
-        target_name = job["target_name"]
-        custom_text = (job.get("custom_text") or "").strip()
-        nc_text = (job.get("nc_text") or "").strip()
-        speed_mode = job.get("speed_mode", "slow")
-        use_nc = bool(job.get("use_nc", True))
-
-    single_line_tpl = get_active_single_line_template()
-    title_tpl = get_active_group_title_template()
-    round_num = 0
-
-    while is_multi_gc_running(job_id):
-        round_num += 1
-        log_multi_gc(job_id, f"Round {round_num} ({speed_mode}, {'with NC' if use_nc else 'without NC'})")
-
-        for tid_str in thread_ids:
-            if not is_multi_gc_running(job_id):
-                break
-
-            if custom_text:
-                link = make_subtle_z_link()
-                emoji = random.choice(WS_EMOJI_POOL)
-                payload = f"{link}\n\n{custom_text} <{emoji}>{WS_FOOTER}"
-            else:
-                expanded = build_expanded_message(single_line_tpl, target_name)
-                link = make_subtle_z_link()
-                payload = f"{link}\n\n{expanded}"
-
-            nc_title = None
-            if use_nc:
-                base_nc = nc_text if nc_text else title_tpl
-                raw_nc = base_nc.replace("{TARGET}", target_name).strip() or target_name.strip() or "GC"
-                nc_title = format_nc_title(raw_nc)
-
-            sent_ok = False
-            renamed_ok = False
-            last_err = ""
-
-            if cl is not None:
-                try:
-                    cl.direct_send(payload, thread_ids=[int(tid_str)])
-                    sent_ok = True
-                except Exception as exc:
-                    last_err = str(exc)[:60]
-
-                if use_nc and nc_title:
-                    try:
-                        cl.direct_thread_update_title(int(tid_str), nc_title)
-                        renamed_ok = True
-                    except Exception as exc:
-                        last_err = f"{last_err}; nc:{str(exc)[:40]}".strip("; ")
-            elif session_id:
-                sent_ok, renamed_ok, last_err = _send_and_rename_ws_gc(
-                    session_id=session_id,
-                    ua=ua,
-                    tid_str=tid_str,
-                    text_body=payload,
-                    nc_title=nc_title if use_nc else None,
-                )
-
-            if sent_ok:
-                status_str = f"Sent -> {tid_str}"
-                if use_nc:
-                    status_str += (" + NC" if renamed_ok else " (NC err)")
-                log_multi_gc(job_id, status_str, sent_inc=1, rename_inc=1 if renamed_ok else 0)
-            else:
-                log_multi_gc(job_id, f"Err {tid_str}: {last_err[:45]}")
-
-            if not is_multi_gc_running(job_id):
-                break
-
-            delay = next_delay(speed_mode)
-            log_multi_gc(job_id, f"Next in {delay:.1f}s ({speed_mode})")
-            slept = 0.0
-            while slept < delay and is_multi_gc_running(job_id):
-                step = min(0.5, delay - slept)
-                time.sleep(step)
-                slept += step
-
-    log_multi_gc(job_id, "Stopped")
-
-
-# ======================== REQUEST SCHEMAS ========================
-
-class SessionLoginReq(BaseModel):
-    session_id: str
-
-
-class PasswordLoginReq(BaseModel):
-    username: str
-    password: str
-    two_factor_code: Optional[str] = None
-
-
-class StartTaskReq(BaseModel):
-    username: Optional[str] = None
-    ws_uid: Optional[str] = None
-    session_id: Optional[str] = None
-    thread_ids: list[str]
-    target_name: str
-    speed_mode: Optional[str] = "slow"
-    use_nc: Optional[bool] = True
-
-
-class StartMultiGcReq(BaseModel):
-    username: Optional[str] = None
-    ws_uid: Optional[str] = None
-    session_id: Optional[str] = None
-    thread_ids: list[str]
-    target_name: Optional[str] = ""
-    custom_text: Optional[str] = ""
-    nc_text: Optional[str] = ""
-    speed_mode: Optional[str] = "slow"
-    use_nc: Optional[bool] = True
-
-
-class TemplateReq(BaseModel):
-    template: str
-    group_title_template: Optional[str] = None
-
-
-class CreateGroupsReq(BaseModel):
-    username: str
-    count: int = 1
-    title_template: Optional[str] = None
-    target_name: Optional[str] = ""
-    usernames: list[str] = []
-    send_ping: Optional[bool] = True
-    min_cooldown: Optional[float] = 25.0
-    max_cooldown: Optional[float] = 45.0
-
-
-class AddUserToGroupReq(BaseModel):
-    username: str
-    thread_ids: list[str]
-    member_input: str
-    cooldown_sec: Optional[float] = 25.0
-
-
-class InviteLinksReq(BaseModel):
-    username: str
-    thread_ids: list[str]
-
-
-class WsAddReq(BaseModel):
-    session_name: str
-    session_id: str
-    gc_name_text: str
-    msg_text: str
-    thread_id: str
-    thread_ids: Optional[list[str]] = None
-    socket_pool: Optional[int] = None
-    delay_min: float = 0.1
-    delay_max: float = 0.2
-    rename_min: float = 5.0
-    rename_max: float = 15.0
-    auto_start: Optional[bool] = True
-
-
-class WsAdjustReq(BaseModel):
-    msg_delta: Optional[float] = None
-    rename_delta: Optional[float] = None
-
-
-class WsSocketsReq(BaseModel):
-    socket_pool: int
-
-
-# ======================== AUTH / SESSION RESOLUTION ========================
-
-def _resolve_sender_auth(username: Optional[str], ws_uid: Optional[str], session_id: Optional[str]):
-    """Returns (client_or_none, session_id_or_none, ua_or_none, label)."""
-    raw_sid = clean_session_id(session_id or "")
-    if raw_sid:
-        return None, raw_sid, random.choice(WS_UA_POOL), "sessionid"
-
-    uid_clean = (ws_uid or "").strip()
-    if uid_clean:
-        with ws_lock:
-            w = ws_sessions.get(uid_clean)
-        if not w:
-            raise RuntimeError(f"WS session '{uid_clean}' not found.")
-        return None, clean_session_id(w.data.get("session_id", "")), w.data.get("ua"), f"WS:{w.data.get('session_name', uid_clean)}"
-
-    uname = (username or "").strip().lstrip("@")
-    if uname:
-        cl = get_or_resume_client(uname)
-        return cl, None, None, f"@{uname}"
-
-    with ws_lock:
-        first_w = next(iter(ws_sessions.values()), None)
-    if first_w and first_w.data.get("session_id"):
-        return None, clean_session_id(first_w.data["session_id"]), first_w.data.get("ua"), f"WS:{first_w.data.get('session_name', 'ws')}"
-
-    raise RuntimeError("Select a WS login session, saved account, or enter a Session ID.")
-
-
-# ======================== LIFESPAN & APP ========================
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    saved_ws = load_ws_sessions_disk()
-    with ws_lock:
-        for uid, rec in saved_ws.items():
-            if isinstance(rec, dict) and rec.get("session_id") and rec.get("thread_id"):
-                rec["_uid"] = uid
-                ws_sessions[uid] = WsSessionWorker(rec)
-        to_start = [(uid, w) for uid, w in ws_sessions.items() if w.data.get("auto_start", False)]
-    for uid, w in to_start:
-        threading.Thread(target=w.start, daemon=True).start()
-    append_panel_log("SYS", "Panel server initialized")
-    yield
-
-
-app = FastAPI(title="IG Web Controller", lifespan=lifespan)
-
-
-# ======================== API ROUTES ========================
-
-@app.get("/api/state")
-async def api_state(x_panel_token: Optional[str] = Header(default=None), token: Optional[str] = None):
-    verify_auth(x_panel_token, token)
-    cpu = psutil.cpu_percent(interval=None)
-    ram = psutil.virtual_memory()
-    proc_mb = psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024)
-
-    tasks_view = []
-    multi_gc_view = []
-    creator_view = []
-    running_count = 0
-
-    if tasks_lock.acquire(timeout=0.05):
-        try:
-            tasks_view = [
-                {
-                    "task_id": tid,
-                    "username": info.get("username"),
-                    "target_name": info.get("target_name"),
-                    "thread_ids": [str(x) for x in info.get("thread_ids", [])],
-                    "speed_mode": info.get("speed_mode", "slow"),
-                    "use_nc": bool(info.get("use_nc", True)),
-                    "running": info.get("running"),
-                    "msg_count": info.get("msg_count", 0),
-                    "last_event": info.get("last_event", ""),
-                    "last_update": info.get("last_update", ""),
-                }
-                for tid, info in active_tasks.items()
-            ]
-            multi_gc_view = [
-                {
-                    "job_id": jid,
-                    "label": j.get("label", ""),
-                    "target_name": j.get("target_name", ""),
-                    "thread_ids": [str(x) for x in j.get("thread_ids", [])],
-                    "speed_mode": j.get("speed_mode", "slow"),
-                    "use_nc": bool(j.get("use_nc", True)),
-                    "running": bool(j.get("running", False)),
-                    "msg_count": j.get("msg_count", 0),
-                    "rename_count": j.get("rename_count", 0),
-                    "last_event": j.get("last_event", ""),
-                    "last_update": j.get("last_update", ""),
-                }
-                for jid, j in multi_gc_jobs.items()
-            ]
-            creator_view = [
-                {
-                    "job_id": jid,
-                    "username": j.get("username"),
-                    "count": j.get("count", 0),
-                    "created_count": j.get("created_count", 0),
-                    "created_ids": list(j.get("created_ids", [])),
-                    "running": bool(j.get("running", False)),
-                    "last_event": j.get("last_event", ""),
-                    "last_update": j.get("last_update", ""),
-                    "errors": list(j.get("errors", []))[-5:],
-                }
-                for jid, j in group_creator_jobs.items()
-            ]
-            running_count = (
-                sum(1 for t in active_tasks.values() if t.get("running"))
-                + sum(1 for j in multi_gc_jobs.values() if j.get("running"))
-            )
-        finally:
-            tasks_lock.release()
-
-    ws_view = []
-    ws_live_count = 0
-    if ws_lock.acquire(timeout=0.05):
-        try:
-            ws_items = list(ws_sessions.items())
-        finally:
-            ws_lock.release()
-    else:
-        ws_items = list(ws_sessions.items())
-
-    for uid, w in ws_items:
-        st = w.get_stats()
-        if st.get("status") == "live":
-            ws_live_count += 1
-        ws_view.append({
-            "uid": uid,
-            "session_name": w.data.get("session_name", "Unnamed"),
-            "thread_id": w.data.get("thread_id", ""),
-            "thread_ids": w.data.get("thread_ids", [w.data.get("thread_id", "")]),
-            "gc_name_text": w.data.get("gc_name_text", ""),
-            "msg_text": w.data.get("msg_text", ""),
-            "socket_pool": w.pool_size,
-            "delay_min": w.data.get("delay_min", 0.1),
-            "delay_max": w.data.get("delay_max", 0.2),
-            "rename_min": w.data.get("rename_min", 5.0),
-            "rename_max": w.data.get("rename_max", 15.0),
-            "auto_start": bool(w.data.get("auto_start", False)),
-            "device_id": str(w.data.get("device_id", ""))[:12],
-            "stats": st,
-        })
-
-    with logs_lock:
-        logs_snapshot = list(PANEL_LOGS)
-
-    return {
-        "accounts": load_saved_accounts(),
-        "template": get_active_single_line_template(),
-        "group_title_template": get_active_group_title_template(),
-        "is_custom_template": os.path.exists(TEMPLATE_FILE),
-        "tasks": tasks_view,
-        "multi_gc_jobs": multi_gc_view,
-        "group_creator_jobs": creator_view,
-        "ws_sessions": ws_view,
-        "logs": logs_snapshot,
-        "igrapiweb_available": IGRAPIWEB_AVAILABLE,
-        "ws_socket_pool": WS_SOCKET_POOL,
-        "min_safe_add_cooldown": MIN_SAFE_ADD_COOLDOWN,
-        "global_messages_sent": GLOBAL_MESSAGES_SENT,
-        "uptime": str(datetime.now() - BOT_START_TIME).split(".")[0],
-        "stats": {
-            "cpu_percent": round(cpu, 1),
-            "ram_percent": round(ram.percent, 1),
-            "ram_used_gb": round(ram.used / (1024**3), 2),
-            "ram_total_gb": round(ram.total / (1024**3), 2),
-            "rss_mb": round(proc_mb, 1),
-            "running_tasks": running_count + ws_live_count,
-        },
-    }
-
-
-@app.delete("/api/logs")
-def api_clear_logs(x_panel_token: Optional[str] = Header(default=None), token: Optional[str] = None):
-    verify_auth(x_panel_token, token)
-    with logs_lock:
-        PANEL_LOGS.clear()
-    return {"ok": True}
-
-
-# ---------- WS Multi-Sender API Endpoints ----------
-
-@app.get("/api/ws/sessions")
-def api_ws_list(x_panel_token: Optional[str] = Header(default=None), token: Optional[str] = None):
-    verify_auth(x_panel_token, token)
-    with ws_lock:
-        items = [
-            {
-                "uid": uid,
-                "session_name": w.data.get("session_name"),
-                "thread_id": w.data.get("thread_id"),
-                "thread_ids": w.data.get("thread_ids", [w.data.get("thread_id", "")]),
-                "gc_name_text": w.data.get("gc_name_text"),
-                "msg_text": w.data.get("msg_text"),
-                "socket_pool": w.pool_size,
-                "delay_min": w.data.get("delay_min"),
-                "delay_max": w.data.get("delay_max"),
-                "rename_min": w.data.get("rename_min"),
-                "rename_max": w.data.get("rename_max"),
-                "auto_start": bool(w.data.get("auto_start", False)),
-                "stats": w.get_stats(),
-            }
-            for uid, w in ws_sessions.items()
-        ]
-    return {"ok": True, "igrapiweb_available": IGRAPIWEB_AVAILABLE, "socket_pool": WS_SOCKET_POOL, "sessions": items}
-
-
-@app.post("/api/ws/sessions")
-def api_ws_add(
-    body: WsAddReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    sname = body.session_name.strip()
-    sid = clean_session_id(body.session_id)
-    tids = parse_thread_ids(body.thread_ids or [])
-    tid = body.thread_id.strip()
-    if tid.isdigit() and tid not in tids:
-        tids.insert(0, tid)
-    gc_text = body.gc_name_text.strip()
-    msg_text = body.msg_text.strip()
-
-    if not sname or not sid or not tids or not gc_text or not msg_text:
-        raise HTTPException(status_code=400, detail="Session name, session ID, GC name text, message text, and at least 1 numeric thread ID are required.")
-    if body.delay_min < 0.01 or body.delay_max < body.delay_min:
-        raise HTTPException(status_code=400, detail="Invalid message delays (min >= 0.01, max >= min).")
-    if body.rename_min < 1.0 or body.rename_max < body.rename_min:
-        raise HTTPException(status_code=400, detail="Invalid rename delays (min >= 1.0, max >= min).")
-
-    primary_tid = tids[0]
-    pool_size = clamp_socket_pool(body.socket_pool if body.socket_pool is not None else WS_SOCKET_POOL)
-
-    with ws_lock:
-        dup = next(
-            (w for w in ws_sessions.values() if w.data.get("session_id") == sid and w.data.get("thread_id") == primary_tid),
-            None,
-        )
-        if dup:
-            raise HTTPException(status_code=400, detail="Duplicate session_id + thread_id already exists in WS sessions.")
-        existing = next((w for w in ws_sessions.values() if w.data.get("session_id") == sid), None)
-
-    ua = existing.data.get("ua") if existing and existing.data.get("ua") else random.choice(WS_UA_POOL)
-    dev_id = existing.data.get("device_id") if existing and existing.data.get("device_id") else uuid.uuid4().hex
-    uid = uuid.uuid4().hex[:12]
-
-    should_start = bool(True if body.auto_start is None else body.auto_start)
-    rec = {
-        "_uid": uid,
-        "session_name": sname,
-        "session_id": sid,
-        "gc_name_text": gc_text,
-        "msg_text": msg_text,
-        "thread_id": primary_tid,
-        "thread_ids": tids,
-        "socket_pool": pool_size,
-        "delay_min": float(body.delay_min),
-        "delay_max": float(body.delay_max),
-        "rename_min": float(body.rename_min),
-        "rename_max": float(body.rename_max),
-        "ua": ua,
-        "device_id": dev_id,
-        "auto_start": should_start,
-    }
-
-    worker = WsSessionWorker(rec)
-    with ws_lock:
-        ws_sessions[uid] = worker
-
-    if should_start:
-        threading.Thread(target=worker.start, daemon=True).start()
-
-    save_ws_sessions_disk()
-    append_panel_log("WS", f"Added session '{sname}' ({uid})")
-    return {
-        "ok": True,
-        "uid": uid,
-        "started": should_start,
-        "error": None,
-        "stats": worker.get_stats(),
-    }
-
-
-@app.post("/api/ws/sessions/{uid}/start")
-def api_ws_start(
-    uid: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    with ws_lock:
-        w = ws_sessions.get(uid)
-    if not w:
-        raise HTTPException(status_code=404, detail="WS session not found.")
-    w.data["auto_start"] = True
-    threading.Thread(target=w.start, daemon=True).start()
-    save_ws_sessions_disk()
-    return {"ok": True, "uid": uid, "stats": w.get_stats()}
-
-
-@app.post("/api/ws/sessions/{uid}/stop")
-def api_ws_stop(
-    uid: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    with ws_lock:
-        w = ws_sessions.get(uid)
-    if not w:
-        raise HTTPException(status_code=404, detail="WS session not found.")
-    w.data["auto_start"] = False
-    threading.Thread(target=w.stop, daemon=True).start()
-    save_ws_sessions_disk()
-    return {"ok": True, "uid": uid, "stats": w.get_stats()}
-
-
-@app.post("/api/ws/sessions/{uid}/recycle")
-def api_ws_recycle(
-    uid: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    with ws_lock:
-        w = ws_sessions.get(uid)
-    if not w:
-        raise HTTPException(status_code=404, detail="WS session not found.")
-    if w.stats.get("status") != "live":
-        raise HTTPException(status_code=400, detail="WS session is not live.")
-    threading.Thread(target=w.recycle, daemon=True).start()
-    return {"ok": True, "uid": uid, "stats": w.get_stats()}
-
-
-@app.post("/api/ws/sessions/{uid}/sockets")
-def api_ws_sockets(
-    uid: str,
-    body: WsSocketsReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    with ws_lock:
-        w = ws_sessions.get(uid)
-    if not w:
-        raise HTTPException(status_code=404, detail="WS session not found.")
-    applied = w.set_socket_pool_size(body.socket_pool)
-    save_ws_sessions_disk()
-    return {"ok": True, "uid": uid, "socket_pool": applied, "stats": w.get_stats()}
-
-
-@app.post("/api/ws/sessions/{uid}/adjust")
-def api_ws_adjust(
-    uid: str,
-    body: WsAdjustReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    with ws_lock:
-        w = ws_sessions.get(uid)
-    if not w:
-        raise HTTPException(status_code=404, detail="WS session not found.")
-
-    if body.msg_delta is not None:
-        nm = max(0.01, float(w.data.get("delay_min", 0.1)) + float(body.msg_delta))
-        nx = max(nm, float(w.data.get("delay_max", 0.2)) + float(body.msg_delta))
-        w.data["delay_min"] = round(nm, 2)
-        w.data["delay_max"] = round(nx, 2)
-
-    if body.rename_delta is not None:
-        nm = max(1.0, float(w.data.get("rename_min", 5.0)) + float(body.rename_delta))
-        nx = max(nm, float(w.data.get("rename_max", 15.0)) + float(body.rename_delta))
-        w.data["rename_min"] = round(nm, 1)
-        w.data["rename_max"] = round(nx, 1)
-
-    save_ws_sessions_disk()
-    return {
-        "ok": True,
-        "uid": uid,
-        "delay_min": w.data["delay_min"],
-        "delay_max": w.data["delay_max"],
-        "rename_min": w.data["rename_min"],
-        "rename_max": w.data["rename_max"],
-    }
-
-
-@app.delete("/api/ws/sessions/{uid}")
-def api_ws_delete(
-    uid: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    with ws_lock:
-        w = ws_sessions.pop(uid, None)
-    if not w:
-        raise HTTPException(status_code=404, detail="WS session not found.")
-    threading.Thread(target=w.stop, daemon=True).start()
-    save_ws_sessions_disk()
-    append_panel_log("WS", f"Deleted session {uid}")
-    return {"ok": True, "deleted": uid}
-
-
-# ---------- Existing Instagrapi, Thread Fetcher & Group Endpoints ----------
-
-@app.post("/api/login/session")
-def api_login_session(
-    body: SessionLoginReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    cleaned = clean_session_id(body.session_id)
-    if not cleaned:
-        raise HTTPException(status_code=400, detail="Session ID is empty.")
-    try:
-        cl = make_ig_client()
-        cl.login_by_sessionid(cleaned)
-        if not getattr(cl, "user_id", None):
-            info = cl.account_info()
-            if getattr(info, "pk", None):
-                cl.user_id = int(info.pk)
-        if not getattr(cl, "user_id", None):
-            raise RuntimeError("Could not verify Instagram user ID.")
-        uname = resolve_username(cl)
-        save_session(cl, uname, "sessionid")
-        append_panel_log("AUTH", f"Session login success for @{uname}")
-        return {"ok": True, "username": uname, "user_id": str(cl.user_id)}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {str(exc)[:180]}")
-
-
-@app.post("/api/login/password")
-def api_login_password(
-    body: PasswordLoginReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    uname = body.username.strip().lstrip("@")
-    if not uname or not body.password:
-        raise HTTPException(status_code=400, detail="Username and password are required.")
-
-    cl = None
-    try:
-        if body.two_factor_code and uname in pending_2fa:
-            cl = pending_2fa[uname]["client"]
-            cl.login(uname, body.password, verification_code=body.two_factor_code.strip())
-            pending_2fa.pop(uname, None)
-            save_session(cl, uname, "password+2fa")
-            append_panel_log("AUTH", f"Password+2FA login success for @{uname}")
-            return {"ok": True, "username": uname, "user_id": str(cl.user_id)}
-
-        cl = make_ig_client()
-        cl.login(uname, body.password)
-        save_session(cl, uname, "password")
-        append_panel_log("AUTH", f"Password login success for @{uname}")
-        return {"ok": True, "username": uname, "user_id": str(cl.user_id)}
-    except TwoFactorRequired:
-        if cl is not None:
-            pending_2fa[uname] = {"client": cl, "password": body.password}
-        return JSONResponse(
-            status_code=202,
-            content={"two_factor_required": True, "username": uname, "detail": "Enter 6-digit 2FA code."},
-        )
-    except BadPassword:
-        raise HTTPException(status_code=401, detail="Incorrect Instagram password.")
-    except ClientNeedsUpgradeError:
-        raise HTTPException(
-            status_code=400,
-            detail="Instagram rejected app version (ClientNeedsUpgradeError). Upgrade instagrapi, set IG_APP_VERSION / IG_VERSION_CODE, or use Session ID fallback.",
-        )
-    except Exception as exc:
-        msg = str(exc)
-        if "out of date" in msg.lower() or "upgrade your app" in msg.lower():
-            msg = f"{msg} — Upgrade instagrapi or set IG_APP_VERSION / IG_VERSION_CODE, or use Session ID fallback."
-        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {msg[:200]}")
-
-
-@app.delete("/api/accounts/{username}")
-def api_delete_account(
-    username: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    delete_saved_account(username)
-    append_panel_log("AUTH", f"Deleted saved account @{username}")
-    return {"ok": True, "removed": username}
-
-
-@app.get("/api/threads")
-def api_threads_query(
-    username: Optional[str] = None,
-    ws_uid: Optional[str] = None,
-    session_id: Optional[str] = None,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    try:
-        cl, sid, ua, _ = _resolve_sender_auth(username, ws_uid, session_id)
-        if cl is not None:
-            return {"ok": True, "threads": list_threads(cl)}
-        return {"ok": True, "threads": fetch_threads_via_sessionid(sid or "", ua=ua)}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {str(exc)[:180]}")
-
-
-@app.get("/api/threads/{username}")
-def api_threads(
-    username: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    try:
-        cl = get_or_resume_client(username)
-        return {"ok": True, "threads": list_threads(cl)}
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {str(exc)[:180]}")
-
-
-@app.post("/api/groups/create")
-def api_create_groups(
-    body: CreateGroupsReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    uname = body.username.strip().lstrip("@")
-    count = int(body.count or 1)
-    unames = parse_usernames(body.usernames)
-    if not uname:
-        raise HTTPException(status_code=400, detail="Account username is required.")
-    if count < 1 or count > 50:
-        raise HTTPException(status_code=400, detail="Group count must be between 1 and 50.")
-    if len(unames) < 2:
-        raise HTTPException(status_code=400, detail="Enter at least 2 usernames (comma-separated) to create a group.")
-
-    min_cd = max(10.0, float(body.min_cooldown if body.min_cooldown is not None else 25.0))
-    max_cd = max(min_cd, float(body.max_cooldown if body.max_cooldown is not None else 45.0))
-    title_tpl = (body.title_template or "").strip() or get_active_group_title_template()
-    target_name = (body.target_name or "").strip()
-    send_ping = bool(True if body.send_ping is None else body.send_ping)
-
-    try:
-        cl = get_or_resume_client(uname)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    job_id = f"G{uuid.uuid4().hex[:6].upper()}"
-    with tasks_lock:
-        group_creator_jobs[job_id] = {
-            "job_id": job_id,
-            "client": cl,
-            "username": uname,
-            "count": count,
-            "title_template": title_tpl,
-            "target_name": target_name,
-            "usernames": unames,
-            "send_ping": send_ping,
-            "min_cooldown": min_cd,
-            "max_cooldown": max_cd,
-            "running": True,
-            "created_count": 0,
-            "created_ids": [],
-            "errors": [],
-            "last_event": f"Queued ({count} groups, {len(unames)} users, {min_cd:.0f}-{max_cd:.0f}s cd)",
-            "last_update": datetime.now().strftime("%H:%M:%S"),
-        }
-
-    threading.Thread(target=group_creator_loop, args=(job_id,), daemon=True).start()
-    return {"ok": True, "job_id": job_id, "count": count, "usernames": unames}
-
-
-@app.post("/api/groups/create/{job_id}/stop")
-def api_stop_group_creator(
-    job_id: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    set_creator_running(job_id, False)
-    return {"ok": True, "job_id": job_id}
-
-
-@app.post("/api/groups/add-user")
-def api_add_user_to_group(
-    body: AddUserToGroupReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    uname = body.username.strip().lstrip("@")
-    tids = parse_thread_ids(body.thread_ids)
-    raw_member = (body.member_input or "").strip()
-    if not uname or not tids or not raw_member:
-        raise HTTPException(
-            status_code=400,
-            detail="Account username, at least 1 numeric group thread ID, and a target user ID or @username are required.",
-        )
-
-    requested_cd = float(body.cooldown_sec if body.cooldown_sec is not None else 25.0)
-    safe_cd = max(MIN_SAFE_ADD_COOLDOWN, requested_cd)
-
-    try:
-        cl = get_or_resume_client(uname)
-        target_uid, resolved_label = resolve_single_member_id(cl, raw_member)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"{type(exc).__name__}: {str(exc)[:180]}")
-
-    results = []
-    for idx, tid_str in enumerate(tids):
-        added = False
-        last_err = ""
-        for attempt in range(1, 3):
+                    "Authorization": self._bearer(),
+                    "X-CSRFToken": self.sock.cookies.get("csrftoken", "")},
+                cookies=cookies, proxies=proxies,
+                timeout=12, allow_redirects=False)
+            return resp.json() if resp.status_code == 200 else None
+
+        def via_www():
+            resp = requests.get(
+                "https://www.instagram.com/api/v1/direct_v2/inbox/",
+                params=params, headers=self._web_headers(),
+                cookies=cookies, proxies=proxies,
+                timeout=12, allow_redirects=False)
+            return resp.json() if resp.status_code == 200 else None
+
+        body = None
+        order = (via_mobile, via_www) if self._mobile_first \
+            else (via_www, via_mobile)
+        for fn in order:
             try:
-                add_user_to_group_thread(cl, tid_str, target_uid)
-                added = True
-                results.append({
-                    "thread_id": tid_str,
-                    "target_user_id": str(target_uid),
-                    "target_label": resolved_label,
-                    "status": "added",
-                })
-                append_panel_log("ADD_USER", f"Added {resolved_label} to thread {tid_str}")
+                body = fn()
+            except Exception:
+                body = None
+            if body:
                 break
+        threads = ((body or {}).get("inbox") or {}).get("threads") or []
+        out = []
+        for t in threads:
+            try:
+                users = {}
+                for u in t.get("users") or []:
+                    if u.get("pk") and u.get("username"):
+                        users[int(u["pk"])] = str(u["username"])
+                items = t.get("items") or []
+                last = items[0] if items else {}
+                text = (last.get("text") or "") \
+                    if last.get("item_type") == "text" else ""
+                out.append(SimpleNamespace(
+                    thread_id=int(t.get("thread_id") or 0),
+                    title=t.get("thread_title") or "",
+                    last_text=text,
+                    last_sender=int(last.get("user_id") or 0),
+                    users=users))
+            except Exception:
+                continue
+        return out
+
+    def _fetch_thread_json(self, thread_id, amount):
+        """Thread JSON from www and the MOBILE host, in whichever
+        order last worked (cached per client). www's api/v1 walled
+        these (valid, browser-proven) sessions in every costume -
+        302, 429 for days, a 404 logged-out page - while the mobile
+        host serves them with the Bearer session token (the
+        instagrapi recipe, verified in its source). Trying the
+        known-dead host first on every poll was pure latency."""
+        import requests
+        cookies = {k: v for k, v in self.sock.cookies.items() if v}
+        proxies = ({"https": self.sock.proxy, "http": self.sock.proxy}
+                   if self.sock.proxy else None)
+        errors = []
+
+        def via_www():
+            resp = requests.get(
+                "https://www.instagram.com/api/v1/direct_v2/threads/"
+                f"{thread_id}/",
+                params={"limit": amount, "thread_message_limit": amount},
+                headers=self._web_headers(),
+                cookies=cookies, proxies=proxies,
+                timeout=12, allow_redirects=False)
+            if resp.status_code == 200:
+                thread = (resp.json() or {}).get("thread") or {}
+                if thread:
+                    return thread
+                errors.append("www: 200 but no thread in the response")
+            else:
+                errors.append(
+                    f"www: HTTP {resp.status_code}: "
+                    + " ".join(resp.text[:120].split()))
+            return None
+
+        def via_mobile():
+            resp = requests.get(
+                "https://i.instagram.com/api/v1/direct_v2/threads/"
+                f"{thread_id}/",
+                params={"limit": 20, "thread_message_limit": amount},
+                headers={
+                    "User-Agent": "Instagram 449.0.0.52.84 Android "
+                                  "(34/14; 480dpi; 1344x2992; "
+                                  "Google/google; Pixel 8 Pro; husky; "
+                                  "husky; en_US; 1079242191)",
+                    "X-IG-App-ID": "936619743392459",
+                    "Authorization": self._bearer(),
+                    "X-CSRFToken": self.sock.cookies.get("csrftoken", "")},
+                cookies=cookies, proxies=proxies,
+                timeout=12, allow_redirects=False)
+            if resp.status_code == 200:
+                thread = (resp.json() or {}).get("thread") or {}
+                if thread:
+                    if not self._mobile_fetch_noted:
+                        self._mobile_fetch_noted = True
+                        print("[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] thread fetch works via the "
+                              "mobile host (www api/v1 is walled "
+                              "for this session)")
+                    return thread
+                errors.append("mobile: 200 but no thread in response")
+            else:
+                errors.append(
+                    f"mobile: HTTP {resp.status_code}: "
+                    + " ".join(resp.text[:120].split()))
+            return None
+
+        order = (via_mobile, via_www) if self._mobile_first \
+            else (via_www, via_mobile)
+        for fn in order:
+            try:
+                thread = fn()
             except Exception as exc:
-                last_err = str(exc)[:140]
-                if attempt < 2:
-                    time.sleep(random.uniform(10.0, 18.0))
-        if not added:
-            results.append({
-                "thread_id": tid_str,
-                "target_user_id": str(target_uid),
-                "target_label": resolved_label,
-                "status": f"failed: {last_err}",
-            })
-            append_panel_log("ADD_USER", f"Failed adding {resolved_label} to {tid_str}: {last_err[:50]}")
+                errors.append(f"{fn.__name__}: {exc}")
+                thread = None
+            if thread:
+                self._mobile_first = fn is via_mobile
+                return thread
+        # One instant retry on the usual host before giving up:
+        # most failures are a single dropped or timed-out request,
+        # and one retry turns a visible poll failure (and the
+        # fail/recover flapping in the terminal) into a hiccup
+        # nobody sees.
+        time.sleep(0.4)
+        try:
+            thread = order[0]()
+            if thread:
+                self._mobile_first = order[0] is via_mobile
+                return thread
+        except Exception:
+            pass
+        raise RuntimeError("thread fetch failed - "
+                           + " | ".join(errors))
 
-        if idx < len(tids) - 1:
-            jitter = random.uniform(0.0, 5.0)
-            time.sleep(safe_cd + jitter)
+    def direct_thread(self, thread_id, amount: int = 20):
+        thread = self._fetch_thread_json(thread_id, amount)
+        id_to_pk: dict[str, int] = {}
+        meta = self._meta_for(thread_id)
+        if thread.get("thread_v2_id"):
+            meta["v2"] = str(thread["thread_v2_id"])
+        if thread.get("admin_user_ids"):
+            meta["admins"] = {str(x) for x in thread["admin_user_ids"]}
+        for u in thread.get("users") or []:
+            if u.get("username") and u.get("interop_messaging_user_fbid"):
+                meta["eimu"][str(u["username"])] = \
+                    str(u["interop_messaging_user_fbid"])
+        users = []
+        for u in thread.get("users") or []:
+            if u.get("pk") is None:
+                continue
+            pk = int(u["pk"])
+            users.append(SimpleNamespace(pk=pk,
+                                         username=u.get("username") or ""))
+            if u.get("username"):
+                self._pk_to_username[pk] = u["username"]
+            for alt in (u.get("interop_messaging_user_fbid"),
+                        u.get("fbid_v2")):
+                if alt:
+                    id_to_pk[str(alt)] = pk
+        viewer = thread.get("viewer_id") or self.user_id
+        viewer = int(viewer) if str(viewer).isdigit() else self.user_id
+        messages = [self._to_message(it, viewer, id_to_pk)
+                    for it in (thread.get("items") or [])]
+        return SimpleNamespace(
+            id=str(thread.get("id") or thread.get("thread_id") or thread_id),
+            users=users, messages=messages, viewer_id=viewer)
 
-    ok_count = sum(1 for r in results if r.get("status") == "added")
-    return {
-        "ok": True,
-        "target_user_id": str(target_uid),
-        "target_label": resolved_label,
-        "safety_cooldown_sec": safe_cd,
-        "added_count": ok_count,
-        "total_threads": len(tids),
-        "results": results,
-    }
+    # -- sends ------------------------------------------------------------------------
+
+    def _extract_send_id(self, result, before: set,
+                         exclude_ids=frozenset()) -> str | None:
+        """Recover the created message's id: from the GraphQL response
+        if it carries one (item_id, or the msys message_id - the
+        quoted target's own ids are excluded so the chain can never
+        hop backwards), else from the realtime echo of our own send."""
+        def _dig(obj, key, depth=0):
+            if depth > 6:
+                return None
+            if isinstance(obj, dict):
+                v = obj.get(key)
+                if v and str(v) not in exclude_ids:
+                    return str(v)
+                for val in obj.values():
+                    found = _dig(val, key, depth + 1)
+                    if found:
+                        return found
+            elif isinstance(obj, list):
+                for val in obj:
+                    found = _dig(val, key, depth + 1)
+                    if found:
+                        return found
+            return None
+        if isinstance(result, dict):
+            resp = result.get("response")
+            if isinstance(resp, dict):
+                found = _dig(resp, "item_id")
+                if found:
+                    return found
+                found = _dig(resp, "message_id")
+                if found:
+                    self._known_mids.add(found)
+                    return found
+        # Echo path: first NEW own item id observed after the send.
+        # With the socket down there is no echo coming - do not burn
+        # the wait; the relay resyncs from a thread fetch instead.
+        if not getattr(self, "_socket_live", False):
+            return None
+        deadline = time.time() + 0.9
+        while time.time() < deadline:
+            fresh = [i for i in self._own_item_ids if i not in before]
+            if fresh:
+                return fresh[0]
+            time.sleep(0.05)
+        return None
+
+    def direct_send(self, text, thread_ids=None, user_ids=None,
+                    reply_to_message=None):
+        thread_id = str((thread_ids or [0])[0])
+        content: dict = {"text": text}
+        rid = ""
+        if reply_to_message is not None:
+            rid = str(getattr(reply_to_message, "id", "") or "")
+            if rid:
+                if rid in self._known_mids \
+                        and rid not in self._known_item_ids:
+                    # The target is known by its msys message id only
+                    # (recovered from a send response): quote by
+                    # message_id, the item-id slot would be wrong.
+                    content["quoted"] = {"message": {"message_id": rid}}
+                else:
+                    quoted: dict = {"key": {"id": rid}}
+                    mid = self._mid_by_item.get(rid)
+                    if mid:
+                        quoted["message"] = {"message_id": mid}
+                    content["quoted"] = quoted
+        before = set(self._own_item_ids)
+        result = self.sock.send_message(thread_id, content)
+        if isinstance(result, dict) and result.get("ok") is False:
+            raise RuntimeError(str(result.get("error") or result)[:200])
+        new_id = self._extract_send_id(
+            result, before,
+            exclude_ids={rid, self._mid_by_item.get(rid)})
+        cc = result.get("client_context") if isinstance(result, dict) else None
+        return SimpleNamespace(id=new_id, client_context=cc)
+
+    def direct_send_photo(self, path, user_ids=None, thread_ids=None):
+        thread_id = str((thread_ids or [0])[0])
+        result = self.sock.send_media(thread_id, str(path), kind="photo")
+        if isinstance(result, dict) and result.get("ok") is False:
+            raise RuntimeError(str(result.get("error") or result)[:200])
+        return SimpleNamespace(id=None)
+
+    def direct_send_reaction(self, thread_id, item_id, emoji="\u2764\ufe0f"):
+        tid, iid = str(thread_id), str(item_id)
+        mid = self._mid_by_item.get(iid)
+        content = {"react": {"key": {"id": iid, "message_id": mid},
+                             "text": emoji}}
+        # The GraphQL reaction mutation is keyed by message_id
+        # (mid.$...); without one, use the socket's edge reaction,
+        # which is keyed by item id.
+        options = {} if mid else {"transport": "ws"}
+        result = self.sock.send_message(tid, content, options)
+        if isinstance(result, dict) and result.get("ok") is False:
+            raise RuntimeError(str(result.get("error") or result)[:200])
+        return True
+
+    # -- GC membership / admin ------------------------------------------------------
+
+    def _username_for(self, uid) -> str:
+        username = self._pk_to_username.get(int(uid))
+        if not username:
+            raise RuntimeError(f"no username known for user id {uid}")
+        return username
+
+    # -- group actions on MY meta (library meta is www-walled) ------
+    def _meta_for(self, thread_id) -> dict:
+        """This thread's captured meta bucket (created empty)."""
+        try:
+            key = int(thread_id)
+        except (TypeError, ValueError):
+            key = 0
+        meta = self._thread_meta.get(key)
+        if meta is None:
+            meta = self._thread_meta[key] = {"v2": "", "admins": set(),
+                                             "eimu": {}}
+        return meta
+
+    def _short_id(self, thread_id):
+        v2 = self._meta_for(thread_id).get("v2")
+        return v2 or self.sock._short_thread_id(thread_id)
+
+    def _resolve_pk_any(self, username) -> str:
+        """username -> pk, walled hosts LAST: (1) the member cache
+        built from my own thread fetches, (2) the mobile host,
+        (3) the library's www resolver as a final fallback. The old
+        order asked www first, so every GC action died at lookup."""
+        username = str(username).lstrip("@")
+        for pk, name in self._pk_to_username.items():
+            if name == username:
+                return str(pk)
+        pk = self._mobile_pk(username)
+        if not pk:
+            try:
+                from igrapiweb.webapi import resolve_user_id
+                found, _user = resolve_user_id(
+                    self.sock.cookies, username, proxy=self.sock.proxy)
+                pk = str(found) if found else ""
+            except Exception:
+                pk = ""
+        if pk:
+            try:
+                self._pk_to_username[int(pk)] = username
+            except (TypeError, ValueError):
+                pass
+        return pk
+
+    def _pk_for(self, username) -> str:
+        return self._resolve_pk_any(username)
+
+    def _mobile_pk(self, username) -> str:
+        """pk lookup on the mobile host (www profile routes are the
+        walled ones); the Bearer recipe, same as the thread fetch.
+        Two routes: web_profile_info, then the app's own user search
+        (topsearch) with an exact-username match."""
+        import requests
+        cookies = {k: v for k, v in self.sock.cookies.items() if v}
+        proxies = ({"https": self.sock.proxy, "http": self.sock.proxy}
+                   if self.sock.proxy else None)
+        headers = {
+            "User-Agent": "Instagram 449.0.0.52.84 Android "
+                          "(34/14; 480dpi; 1344x2992; "
+                          "Google/google; Pixel 8 Pro; husky; "
+                          "husky; en_US; 1079242191)",
+            "X-IG-App-ID": "936619743392459",
+            "Authorization": self._bearer(),
+            "X-CSRFToken": self.sock.cookies.get("csrftoken", "")}
+        try:
+            resp = requests.get(
+                "https://i.instagram.com/api/v1/users/web_profile_info/",
+                params={"username": username}, headers=headers,
+                cookies=cookies, proxies=proxies,
+                timeout=20, allow_redirects=False)
+            if resp.status_code == 200:
+                pk = str(((resp.json().get("data") or {})
+                          .get("user") or {}).get("id") or "")
+                if pk:
+                    return pk
+        except Exception:
+            pass
+        try:
+            resp = requests.get(
+                "https://i.instagram.com/api/v1/fbsearch/topsearch_flat/",
+                params={"query": username}, headers=headers,
+                cookies=cookies, proxies=proxies,
+                timeout=20, allow_redirects=False)
+            if resp.status_code == 200:
+                for entry in resp.json().get("list") or []:
+                    user = entry.get("user") or {}
+                    if str(user.get("username") or "").lower() \
+                            == username.lower() and user.get("pk"):
+                        return str(user["pk"])
+        except Exception:
+            pass
+        return ""
+
+    def _gql_reason(self, result) -> str:
+        resp = result.get("response") if isinstance(result, dict) else None
+        if isinstance(resp, dict):
+            for err in resp.get("errors") or []:
+                if isinstance(err, dict):
+                    msg = err.get("message") or err.get("description") or ""
+                    if msg:
+                        return str(msg)[:180]
+        return str(result)[:180]
+
+    def _member_mutation(self, key, short, variables, event, username):
+        result = self.sock._member_mutation(key, short, variables,
+                                            event, username)
+        if not (isinstance(result, dict) and result.get("ok")):
+            raise RuntimeError(self._gql_reason(result))
+        return {"ok": True}
+
+    def _require_gc_admin(self, thread_id):
+        # Only refuse when I KNOW from a real fetch of THIS GC that
+        # this bot is not a GC admin; unknown -> Instagram decides.
+        admins = self._meta_for(thread_id).get("admins") or set()
+        if admins and str(self.user_id) not in admins:
+            raise RuntimeError(
+                f"not_admin: @{self.username} is not an admin of this GC")
+
+    def add_group_member(self, thread_id, username):
+        username = str(username).lstrip("@")
+        pk = self._pk_for(username)
+        if not pk:
+            raise RuntimeError(f"could not resolve @{username}")
+        short = self._short_id(thread_id)
+        variables = {"thread_fbid": str(short), "user_igids": [str(pk)]}
+        variables.update(getattr(self.sock, "_ADD_PROVIDERS", {}) or {})
+        return self._member_mutation("add_member", short, variables,
+                                     "participants.add", username)
+
+    def remove_group_member(self, thread_id, username):
+        username = str(username).lstrip("@")
+        self._require_gc_admin(thread_id)
+        pk = self._pk_for(username)
+        if not pk:
+            raise RuntimeError(f"could not resolve @{username}")
+        short = self._short_id(thread_id)
+        return self._member_mutation(
+            "remove_member", short,
+            {"thread_fbid": str(short), "user_igid": str(pk)},
+            "participants.remove", username)
+
+    def set_group_admin(self, thread_id, username, admin=True):
+        username = str(username).lstrip("@")
+        self._require_gc_admin(thread_id)
+        eimu = self._meta_for(thread_id)["eimu"].get(username)
+        if not eimu:  # another GC's fetch may have seen this member
+            for meta in self._thread_meta.values():
+                eimu = meta["eimu"].get(username)
+                if eimu:
+                    break
+        if not eimu:
+            eimu = self.sock._resolve_eimu(username)
+        if not eimu:
+            raise RuntimeError(
+                f"could not resolve @{username} in this GC "
+                "(are they a member?)")
+        short = self._short_id(thread_id)
+        return self._member_mutation(
+            "make_admin" if admin else "remove_admin", short,
+            {"thread_fbid": str(short), "user_igids": [str(eimu)]},
+            "participants.promote" if admin else "participants.demote",
+            username)
+
+    def direct_thread_add_users(self, thread_id, user_ids) -> bool:
+        for uid in user_ids or []:
+            self.add_group_member(str(thread_id), self._username_for(uid))
+        return True
+
+    def direct_thread_update_title(self, thread_id, title) -> bool:
+        # rename_group passes its argument RAW as the mutation's
+        # thread_fbid - and thread_fbid is the thread's msys (v2) id,
+        # the same key every member mutation uses. The legacy id the
+        # runner holds is not it (!gcnc live failure, 2026-11-28), so
+        # rename by the captured v2 id whenever a fetch provided one.
+        target = self._meta_for(thread_id).get("v2") or str(thread_id)
+        result = self.sock.rename_group(str(target), title)
+        if isinstance(result, dict) and not result.get("ok", True):
+            raise RuntimeError(str(result)[:200])
+        return True
+
+    def private_request(self, endpoint, data=None, with_signature=True):
+        """Routes the runner's direct_v2 calls onto igrapiweb:
+        remove_users/ / add_admins/ / remove_admins/ become the web
+        group mutations. Anything else is refused loudly."""
+        data = data or {}
+        ep = str(endpoint).strip("/")
+        m = re.match(
+            r"direct_v2/threads/([^/]+)/(remove_users|add_admins|remove_admins)/?$",
+            ep)
+        if m:
+            tid, action = m.group(1), m.group(2)
+            for uid in json.loads(data.get("user_ids") or "[]"):
+                username = self._username_for(uid)
+                if action == "remove_users":
+                    result = self.remove_group_member(tid, username)
+                else:
+                    result = self.set_group_admin(
+                        tid, username, admin=(action == "add_admins"))
+                if isinstance(result, dict) and not result.get("ok", True):
+                    raise RuntimeError(str(result)[:200])
+            return {"status": "ok"}
+        raise RuntimeError(
+            f"WebBotClient: unsupported private_request endpoint {endpoint}")
+
+class BotFleet:
+    """Numbered bots sharing ONE engine (one brain, one admin list, one
+    set of !react targets).
+
+    Fleet v2 (RP, 2026-11-14): EVERY bot holds FULL authority, same as
+    Bot 1 - commands, GC actions, repeats. Bot 1 (@prvrkengluckyleng) is the MAIN
+    bot: it alone displays the !menu and handles the fleet commands
+    (!addbot / !bots / !removebot). Duplicate replies are avoided by a
+    fleet-wide CLAIM: the first bot to see a message executes its
+    sends/actions; reactions are never claimed, so a !react target's
+    message collects a reaction from every live bot."""
+
+    def __init__(self, engine, thread_id: int, poll_seconds: int,
+                 active_path: Path | None = None):
+        self.engine = engine
+        self.thread_id = int(thread_id)
+        self.poll_seconds = poll_seconds
+        self.bots: list[dict] = []  # {number, username, role, runner}
+        self._next_number = 2  # Bot 1 is the main bot; numbers never repeat
+        self._claims: dict[str, bool] = {}  # msg ids already executed once
+        self._lock = threading.Lock()
+        # Multi-GC: the ACTIVE GC set (thread_id -> title). The seed
+        # thread is always active; the rest come from active_gcs.json
+        # (persisted across restarts) and from !active / !ingc.
+        self._active_path = Path(active_path) if active_path else ACTIVE_GCS_FILE
+        self._active: dict[int, str] = {int(thread_id): ""}
+        self._load_active()
+        self._save_active()  # the seed GC is persisted from first run
+
+    # -- active GC set (Multi-GC) ------------------------------------------
+
+    def _load_active(self) -> None:
+        try:
+            data = json.loads(self._active_path.read_text(encoding="utf-8"))
+            for entry in data.get("threads", []):
+                if isinstance(entry, dict):
+                    tid = int(entry.get("id") or 0)
+                    if tid:
+                        self._active[tid] = str(entry.get("title") or "")
+                elif entry:
+                    self._active[int(entry)] = ""
+        except Exception:
+            pass  # no file yet / bad file -> just the seed GC
+
+    def _save_active(self) -> None:
+        try:
+            payload = {"threads": [{"id": tid, "title": title}
+                                   for tid, title in self._active.items()]}
+            self._active_path.write_text(json.dumps(payload, indent=2),
+                                         encoding="utf-8")
+        except Exception:
+            pass  # persistence is best-effort, same as admins
+
+    def active_thread_ids(self) -> list[int]:
+        with self._lock:
+            return list(self._active.keys())
+
+    def note_title(self, thread_id: int, title: str) -> None:
+        if not title:
+            return
+        with self._lock:
+            if self._active.get(int(thread_id)) != title:
+                self._active[int(thread_id)] = title
+                self._save_active()
+
+    def activate_thread(self, thread_id: int, title: str = "") -> bool:
+        """Add a GC to the active set (persisted). True if new. Every
+        bot's poll loop picks it up on its next round; a bot that is
+        not a member of it skips it cleanly."""
+        tid = int(thread_id)
+        with self._lock:
+            is_new = tid not in self._active
+            if is_new or (title and not self._active.get(tid)):
+                self._active[tid] = title or self._active.get(tid, "")
+                self._save_active()
+            return is_new
+
+    def deactivate_thread(self, thread_id: int) -> bool:
+        """Remove a GC from the active set (persisted): every bot
+        stops polling/sliding there on its next round."""
+        tid = int(thread_id)
+        with self._lock:
+            if tid in self._active:
+                del self._active[tid]
+                self._save_active()
+                return True
+            return False
+
+    def activate_gc(self, new_thread_id: int, verify_client) -> str:
+        """!ingc: verify Bot 1 can open the GC (membership rule: a
+        fetch BY id errors for non-members), then activate it for the
+        whole fleet."""
+        new_thread_id = int(new_thread_id)
+        if new_thread_id in self.active_thread_ids():
+            return f"GC {new_thread_id} is already active for the fleet."
+        try:
+            verify_client.direct_thread(new_thread_id, amount=1)
+        except Exception as exc:
+            first = str(exc).splitlines()[0][:120] if str(exc) else "error"
+            return (f"⚠️ !ingc: can't open GC {new_thread_id} ({first}) - "
+                    f"@{BOT_USERNAME} must be a member of it. "
+                    "Not activated.")
+        self.activate_thread(new_thread_id)
+        return (f"✅ GC {new_thread_id} activated - all bots are live "
+                "there now (and keep serving the other active GCs).")
+
+    def describe_gcs(self) -> str:
+        """!gcs - the active GC list."""
+        with self._lock:
+            items = list(self._active.items())
+        if not items:
+            return ("No active GCs right now. Add a bot to a GC and "
+                    "type !active there.")
+        lines = [f"🗂️ Active GCs ({len(items)}):"]
+        for tid, title in items:
+            lines.append(f"• {title or 'GC'} — {tid}")
+        return "\n".join(lines)
+
+    def claim(self, msg_id: str) -> bool:
+        """True for exactly ONE bot per message: that bot executes the
+        message's sends/actions. Every other bot skips them (but still
+        does its own reaction). Keeps full-authority bots from posting
+        duplicate replies."""
+        with self._lock:
+            if msg_id in self._claims:
+                return False
+            self._claims[msg_id] = True
+            if len(self._claims) > 2000:  # prune so memory stays bounded
+                for key in list(self._claims)[:1000]:
+                    del self._claims[key]
+            return True
+
+    def register_main(self, runner, username: str) -> None:
+        with self._lock:
+            self.bots.append({"number": 1, "username": username,
+                              "role": "main", "runner": runner})
+
+    def add_bot_by_session(self, sessionid: str, thread_id=None) -> str:
+        """Log a new bot account in by sessionid and start it. Returns the
+        message to post in the GC (success or the exact failure).
+        thread_id = the GC the !addbot command came from (Multi-GC:
+        membership is proven against THAT GC, not only the seed)."""
+        try:
+            client, username = build_client(sessionid)
+        except SystemExit as exc:
+            return f"⚠️ !addbot failed: {exc}"
+        except Exception as exc:
+            first = str(exc).splitlines()[0][:120] if str(exc) else exc.__class__.__name__
+            return f"⚠️ !addbot failed - that sessionid didn't log in ({first})."
+        return self.add_client(client, username, thread_id=thread_id)
+
+    def add_client(self, client, username: str, thread_id=None) -> str:
+        with self._lock:
+            if any(b["username"].lower() == username.lower() for b in self.bots):
+                return f"⚠️ @{username} is already running as a bot in this GC."
+            number = self._next_number
+            self._next_number += 1
+        runner = OnlineRunner(self.engine, client, self.thread_id,
+                              poll_seconds=self.poll_seconds, role="full",
+                              fleet=self, bot_label=f"Bot {number} (@{username})",
+                              start_delay=((number - 1) % 4) * 0.35)
+        # The account must actually be a member of this GC, or it can't
+        # see the messages it is supposed to react to.
+        # Membership proof, third attempt (2026-11-14) - keep it SIMPLE,
+        # two stricter versions already false-refused a real member:
+        #  v1 checked "viewer in thread.users" - but Instagram lists the
+        #     OTHER participants there; nobody is in their own list.
+        #  v2 checked "thread.id == the GC id" - but Instagram Direct has
+        #     two id systems (legacy thread id vs msys thread fbid), and
+        #     the same GC can report a different id number to a different
+        #     member's client (@cashnhoe hit exactly this).
+        # What actually proves membership: direct_thread() is a fetch BY
+        # id - Instagram returns this thread to members and ERRORS for
+        # non-members; it never silently substitutes another thread. So:
+        # opens fine + has participants/messages = member. Accept.
+        # Multi-GC (2026-11-28): prove membership against the GC the
+        # !addbot command came from when known - checking only the
+        # seed GC false-refused members of other active GCs. The new
+        # runner still polls every active GC and skips the ones this
+        # account cannot open, so one proven GC is enough to join.
+        check_tid = thread_id or self.thread_id
+        try:
+            thread = client.direct_thread(check_tid, amount=1)
+            users = getattr(thread, "users", []) or []
+            messages = getattr(thread, "messages", []) or []
+            print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] addbot check @{username}: opened thread "
+                  f"id={getattr(thread, 'id', '?')} (GC id {check_tid}), "
+                  f"{len(users)} users, {len(messages)} messages")
+            if not users and not messages:
+                return (f"⚠️ @{username} is not a member of this GC - add them "
+                        "to the group first, then !addbot again.")
+        except Exception as exc:
+            first = str(exc).splitlines()[0][:120] if str(exc) else exc.__class__.__name__
+            return (f"⚠️ !addbot: @{username} can't open this GC ({first}). "
+                    "Are they a member of the group?")
+        with self._lock:
+            self.bots.append({"number": number, "username": username,
+                              "role": "full", "runner": runner})
+        threading.Thread(target=runner.run_forever, daemon=True,
+                         name=f"bot-{number}").start()
+        return (f"✅ Bot {number} added: @{username} is now LIVE in this GC with "
+                f"FULL authority - same as Bot 1 (commands, GC actions, "
+                f"reactions). Only the !menu display stays Bot 1-only.\n"
+                "⚠️ Note: that sessionid was posted in this GC, where every "
+                "member can see it - and a sessionid is a full login key. "
+                "Prefer adding bots at startup (hidden prompt) and treat "
+                "this account's session as exposed.")
+
+    def describe(self) -> str:
+        lines = ["🤖 Bots live in this GC:"]
+        with self._lock:
+            bots = sorted(self.bots, key=lambda b: b["number"])
+        for b in bots:
+            tag = "MAIN — full authority" if b["role"] == "main" else "full authority"
+            lines.append(f"Bot {b['number']}: @{b['username']} — {tag}")
+        return "\n".join(lines)
+
+    def remove_bot(self, number: int) -> str:
+        if number == 1:
+            return (f"Bot 1 is the main bot (@{BOT_USERNAME}) - it can't be "
+                    "removed. Stop the whole program to stop it.")
+        with self._lock:
+            for b in list(self.bots):
+                if b["number"] == number and b["role"] != "main":
+                    b["runner"].stop()
+                    self.bots.remove(b)
+                    return f"✅ Bot {number} (@{b['username']}) stopped and removed."
+        return f"⚠️ No bot with number {number}. Type !bots to see the list."
 
 
-@app.post("/api/groups/invite-links")
-def api_group_invite_links(
-    body: InviteLinksReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    uname = body.username.strip().lstrip("@")
-    tids = parse_thread_ids(body.thread_ids)
-    if not uname or not tids:
-        raise HTTPException(status_code=400, detail="Select or enter at least 1 valid numeric GC thread ID.")
+# ---------------------------------------------------------------------------
+# Offline self-test with a fake client (no network, no real session)
+# ---------------------------------------------------------------------------
 
+class _FakeMsg:
+    def __init__(self, mid, user_id, text, own=False, reply=None, media=None):
+        self.id, self.user_id, self.text = mid, user_id, text
+        self.is_sent_by_viewer = own
+        self.reply, self.media = reply, media
+
+
+class _FakeUserInfo:
+    def __init__(self, username):
+        self.username = username
+        self.profile_pic_url_hd = f"https://example.com/{username}_hd.jpg"
+        self.profile_pic_url = f"https://example.com/{username}.jpg"
+
+
+class _FakeUser:
+    def __init__(self, pk, username):
+        self.pk, self.username = pk, username
+
+
+class _FakeThread:
+    def __init__(self, messages, users):
+        self.messages, self.users = messages, users
+        self.id = "987654321"
+
+
+class FakeClient:
+    """Records sends/reactions instead of touching Instagram."""
+    def __init__(self):
+        self.sent: list[tuple[str, list]] = []
+        self.reactions: list[tuple[int, int, str]] = []
+        self.added: list = []
+        self.private_calls: list = []
+        self.users = [_FakeUser(1, "irwnks"), _FakeUser(2, "friend1")]
+        self.inbox: list[_FakeMsg] = []
+        # Multi-GC test hooks: per-thread inboxes (when non-empty,
+        # direct_thread serves from these) + the watcher's inbox list.
+        self.inboxes: dict[int, list] = {}
+        self.fake_inbox_threads: list = []
+
+    def direct_thread(self, thread_id, amount=20):
+        if self.inboxes:
+            msgs = self.inboxes.get(int(thread_id), [])
+            return _FakeThread(list(reversed(msgs[-amount:])), self.users)
+        return _FakeThread(list(reversed(self.inbox[-amount:])), self.users)
+
+    def inbox_threads(self, limit=20):
+        return list(self.fake_inbox_threads)
+
+    def direct_send(self, text, thread_ids=None, reply_to_message=None):
+        self.sent.append((text, thread_ids))
+        if reply_to_message is not None:
+            self.__dict__.setdefault("reply_sends", []).append(
+                (text, str(getattr(reply_to_message, "id", ""))))
+        return _FakeMsg(f"bot{len(self.sent)}", 99, text, own=True)
+
+    def direct_send_reaction(self, thread_id, message_id, emoji="❤️"):
+        self.reactions.append((thread_id, message_id, emoji))
+        return True
+
+    def user_id_from_username(self, username):
+        return {"irwnks": 1, "friend1": 2, "newmember": 3, "baduser": 4}[username]
+
+    def direct_thread_add_users(self, thread_id, user_ids):
+        self.__dict__.setdefault("added", []).append((thread_id, list(user_ids)))
+        return True
+
+    def private_request(self, endpoint, data=None, with_signature=True):
+        self.__dict__.setdefault("private_calls", []).append((endpoint, data))
+        return {"status": "ok"}
+
+    def direct_thread_update_title(self, thread_id, title):
+        self.__dict__.setdefault("title_calls", []).append((thread_id, title))
+        return True
+
+    def user_info_by_username(self, username):
+        return _FakeUserInfo(username)
+
+    def direct_send_photo(self, path, user_ids=None, thread_ids=None):
+        self.__dict__.setdefault("photo_sends", []).append((str(path), thread_ids))
+        return _FakeMsg("photobot", 99, None, own=True)
+
+
+def run_self_test() -> int:
+    global SEND_DELAY_SECONDS
+    SEND_DELAY_SECONDS = 0  # don't actually sleep in tests
+    import tempfile
+    failures = []
+
+    def check(name, ok):
+        print(f"{'PASS' if ok else 'FAIL'}: {name}")
+        if not ok:
+            failures.append(name)
+
+    # Thread id extraction: raw id and full link.
+    check("thread id from raw number", extract_thread_id("987654321") == 987654321)
+    check("thread id from GC link",
+          extract_thread_id("https://www.instagram.com/direct/t/987654321/") == 987654321)
     try:
-        cl = get_or_resume_client(uname)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        extract_thread_id("not-a-thread")
+        check("bad thread value rejected", False)
+    except ValueError:
+        check("bad thread value rejected", True)
 
-    results = []
-    for idx, tid_str in enumerate(tids):
-        results.append(extract_group_invite_link(cl, tid_str))
-        if idx < len(tids) - 1:
-            time.sleep(random.uniform(1.5, 3.0))
-
-    return {"ok": True, "results": results}
-
-
-@app.post("/api/tasks/start")
-def api_start_task(
-    body: StartTaskReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    target = body.target_name.strip()
-    tids = parse_thread_ids(body.thread_ids)
-    speed = (body.speed_mode or "slow").strip().lower()
-    use_nc = bool(True if body.use_nc is None else body.use_nc)
-    if speed not in ("slow", "fast"):
-        raise HTTPException(status_code=400, detail="speed_mode must be 'slow' or 'fast'.")
-    if not target or not tids:
-        raise HTTPException(status_code=400, detail="Target name and at least 1 valid numeric thread ID required.")
-
+    # Missing sessionid is an error with safe instructions, not a crash.
+    os.environ.pop("IG_SESSIONID", None)
     try:
-        cl, sid, ua, label = _resolve_sender_auth(body.username, body.ws_uid, body.session_id)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    task_id = f"T{uuid.uuid4().hex[:6].upper()}"
-    with tasks_lock:
-        active_tasks[task_id] = {
-            "client": cl,
-            "session_id": sid,
-            "ua": ua,
-            "username": label,
-            "thread_ids": tids,
-            "target_name": target,
-            "speed_mode": speed,
-            "use_nc": use_nc,
-            "running": True,
-            "msg_count": 0,
-            "last_event": f"Queued ({speed}, {'with NC' if use_nc else 'no NC'})",
-            "last_update": datetime.now().strftime("%H:%M:%S"),
-        }
-
-    threading.Thread(target=worker_loop, args=(task_id,), daemon=True).start()
-    return {"ok": True, "task_id": task_id, "speed_mode": speed, "use_nc": use_nc, "thread_ids": tids}
-
-
-@app.post("/api/tasks/{task_id}/stop")
-def api_stop_task(
-    task_id: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    set_task_running(task_id, False)
-    return {"ok": True, "task_id": task_id}
-
-
-@app.delete("/api/tasks/{task_id}")
-def api_delete_task(
-    task_id: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    with tasks_lock:
-        task = active_tasks.get(task_id)
-        if not task:
-            raise HTTPException(status_code=404, detail="Task not found.")
-        if task.get("running"):
-            raise HTTPException(status_code=400, detail="Stop the task before removing it.")
-        del active_tasks[task_id]
-    append_panel_log("TASK", f"Removed stopped task {task_id}")
-    return {"ok": True, "removed": task_id}
-
-
-@app.post("/api/multi-gc/start")
-def api_start_multi_gc(
-    body: StartMultiGcReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    tids = parse_thread_ids(body.thread_ids)
-    target = (body.target_name or "").strip()
-    custom_text = (body.custom_text or "").strip()
-    nc_text = (body.nc_text or "").strip()
-    speed = (body.speed_mode or "slow").strip().lower()
-    use_nc = bool(True if body.use_nc is None else body.use_nc)
-
-    if speed not in ("slow", "fast"):
-        raise HTTPException(status_code=400, detail="speed_mode must be 'slow' or 'fast'.")
-    if len(tids) < 1:
-        raise HTTPException(status_code=400, detail="Select or enter at least 1 valid numeric GC thread ID.")
-    if not target and not custom_text:
-        raise HTTPException(status_code=400, detail="Enter a target name or custom text to send.")
-
-    try:
-        cl, sid, ua, label = _resolve_sender_auth(body.username, body.ws_uid, body.session_id)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    job_id = f"M{uuid.uuid4().hex[:6].upper()}"
-    with tasks_lock:
-        multi_gc_jobs[job_id] = {
-            "job_id": job_id,
-            "client": cl,
-            "session_id": sid,
-            "ua": ua,
-            "label": label,
-            "thread_ids": tids,
-            "target_name": target or custom_text[:30],
-            "custom_text": custom_text,
-            "nc_text": nc_text,
-            "speed_mode": speed,
-            "use_nc": use_nc,
-            "running": True,
-            "msg_count": 0,
-            "rename_count": 0,
-            "last_event": f"Queued ({len(tids)} GCs, {speed}, {'with NC' if use_nc else 'no NC'})",
-            "last_update": datetime.now().strftime("%H:%M:%S"),
-        }
-
-    threading.Thread(target=multi_gc_loop, args=(job_id,), daemon=True).start()
-    return {"ok": True, "job_id": job_id, "thread_ids": tids, "speed_mode": speed, "use_nc": use_nc}
-
-
-@app.post("/api/multi-gc/{job_id}/stop")
-def api_stop_multi_gc(
-    job_id: str,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    set_multi_gc_running(job_id, False)
-    return {"ok": True, "job_id": job_id}
-
-
-@app.post("/api/tasks/stop-all")
-def api_stop_all(x_panel_token: Optional[str] = Header(default=None), token: Optional[str] = None):
-    verify_auth(x_panel_token, token)
-    with tasks_lock:
-        for info in active_tasks.values():
-            info["running"] = False
-        for job in multi_gc_jobs.values():
-            job["running"] = False
-        for job in group_creator_jobs.values():
-            job["running"] = False
-    with ws_lock:
-        ws_workers = list(ws_sessions.values())
-    for w in ws_workers:
-        w.data["auto_start"] = False
-        threading.Thread(target=w.stop, daemon=True).start()
-    save_ws_sessions_disk()
-    append_panel_log("SYS", "Stop-all executed")
-    return {"ok": True}
-
-
-@app.post("/api/template")
-def api_set_template(
-    body: TemplateReq,
-    x_panel_token: Optional[str] = Header(default=None),
-    token: Optional[str] = None,
-):
-    verify_auth(x_panel_token, token)
-    try:
-        set_active_template(body.template, body.group_title_template)
+        read_sessionid(None)
+        check("missing sessionid rejected", False)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    append_panel_log("TPL", "Updated message / group title templates")
-    return {
-        "ok": True,
-        "template": get_active_single_line_template(),
-        "group_title_template": get_active_group_title_template(),
-    }
-
-
-@app.post("/api/template/reset")
-def api_reset_template(x_panel_token: Optional[str] = Header(default=None), token: Optional[str] = None):
-    verify_auth(x_panel_token, token)
-    reset_active_template()
-    append_panel_log("TPL", "Reset templates to defaults")
-    return {
-        "ok": True,
-        "template": get_active_single_line_template(),
-        "group_title_template": get_active_group_title_template(),
-    }
-
-
-# ======================== WEB UI ========================
-
-HTML_PAGE = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ρ 𝕣 ꪜ 𝕣 अब्बू ☽ · IG Web Controller</title>
-  <style>
-    :root {
-      --bg: #0b0d14;
-      --card: #151923;
-      --border: #272e3f;
-      --text: #eef2ff;
-      --muted: #94a3b8;
-      --accent: #3b82f6;
-      --green: #22c55e;
-      --red: #ef4444;
-      --amber: #f59e0b;
-    }
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: var(--bg); color: var(--text); padding: 20px; }
-    .wrap { max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }
-
-    @keyframes rgbShift {
-      0% { background-position: 0% 50%; }
-      50% { background-position: 100% 50%; }
-      100% { background-position: 0% 50%; }
-    }
-    @keyframes pulseGlow {
-      0%, 100% {
-        box-shadow: 0 0 22px rgba(236, 72, 153, 0.35), 0 0 42px rgba(59, 130, 246, 0.25);
-        transform: translateY(0px);
-      }
-      50% {
-        box-shadow: 0 0 30px rgba(34, 211, 238, 0.45), 0 0 54px rgba(168, 85, 247, 0.35);
-        transform: translateY(-1px);
-      }
-    }
-
-    .hero-banner {
-      position: relative;
-      border-radius: 16px;
-      padding: 2px;
-      background: linear-gradient(120deg, #ff2a85, #ff8a00, #ffd600, #00f5a0, #00d9f5, #8b5cf6, #ff2a85);
-      background-size: 300% 300%;
-      animation: rgbShift 6s ease infinite, pulseGlow 3.2s ease-in-out infinite;
-    }
-    .hero-banner-inner {
-      background: radial-gradient(circle at 20% 20%, rgba(236, 72, 153, 0.22), transparent 45%),
-                  radial-gradient(circle at 80% 30%, rgba(34, 211, 238, 0.22), transparent 45%),
-                  radial-gradient(circle at 50% 90%, rgba(168, 85, 247, 0.24), transparent 55%),
-                  #0e111b;
-      border-radius: 14px;
-      padding: 24px 20px;
-      text-align: center;
-    }
-    .hero-banner-text {
-      font-size: clamp(2rem, 5vw, 3.25rem);
-      font-weight: 900;
-      letter-spacing: 0.05em;
-      line-height: 1.2;
-      background: linear-gradient(90deg, #ff4ecd, #ffbe0b, #00f5d4, #4cc9f0, #c77dff, #ff4ecd);
-      background-size: 250% 250%;
-      -webkit-background-clip: text;
-      background-clip: text;
-      color: transparent;
-      animation: rgbShift 5s linear infinite;
-      filter: drop-shadow(0 0 14px rgba(236, 72, 153, 0.35));
-      word-break: break-word;
-    }
-
-    .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
-    h1, h2, h3 { margin: 0 0 10px; }
-    h1 { font-size: 1.35rem; }
-    h2 { font-size: 1.05rem; }
-    label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
-    input, select, textarea {
-      width: 100%; background: #0d1017; color: var(--text); border: 1px solid var(--border);
-      border-radius: 8px; padding: 9px 11px; font-size: 0.92rem;
-    }
-    button {
-      background: linear-gradient(135deg, #3b82f6, #8b5cf6); color: #fff; border: 0; border-radius: 8px;
-      padding: 8px 12px; font-weight: 600; cursor: pointer; font-size: 0.85rem;
-    }
-    button:hover { opacity: 0.92; }
-    button.secondary { background: #242b3d; color: var(--text); }
-    button.picked { background: linear-gradient(135deg, #ec4899, #8b5cf6); border: 1px solid #f472b6; color: #fff; }
-    button.danger { background: var(--red); }
-    button.warn { background: var(--amber); color: #111; }
-    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
-    .two-col-inline { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .picker-box { display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow-y: auto; margin-top: 8px; }
-    .pick-btn { width: 100%; text-align: left; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-    .tid-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.76rem; opacity: 0.85; word-break: break-all; }
-    .logs-box {
-      background: #090c12;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 10px 12px;
-      height: 260px;
-      overflow-y: auto;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.78rem;
-      line-height: 1.45;
-      color: #cbd5e1;
-      white-space: pre-wrap;
-      word-break: break-word;
-      margin-top: 10px;
-    }
-    .log-line { padding: 2px 0; border-bottom: 1px solid rgba(39, 46, 63, 0.45); }
-    .log-line:last-child { border-bottom: 0; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; }
-    .on { background: rgba(34,197,94,0.16); color: var(--green); }
-    .off { background: rgba(239,68,68,0.16); color: var(--red); }
-    .speed-badge { background: rgba(59,130,246,0.16); color: #93c5fd; }
-    .nc-badge { background: rgba(245,158,11,0.16); color: #fcd34d; }
-    .muted { color: var(--muted); font-size: 0.85rem; }
-    .list-item { border-top: 1px solid var(--border); padding: 10px 0; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-    .list-item:first-child { border-top: 0; }
-    .link-box { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow-y: auto; }
-    .link-row { background: #0d1017; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 0.82rem; }
-    details { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
-    summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
-    .toast { position: fixed; bottom: 18px; right: 18px; background: #1f2937; border: 1px solid var(--border); padding: 10px 14px; border-radius: 8px; display: none; z-index: 50; max-width: 420px; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <div class="hero-banner">
-      <div class="hero-banner-inner">
-        <div class="hero-banner-text">ρ 𝕣 ꪜ 𝕣 अब्बू ☽</div>
-      </div>
-    </div>
-
-    <div class="top">
-      <div>
-        <h1>Instagram Automation Web Panel</h1>
-        <div class="muted" id="statsBar">Loading stats...</div>
-      </div>
-      <div class="row" style="margin:0;">
-        <input id="tokenInput" type="password" placeholder="Panel Token (if set)" style="width:190px;" />
-        <button class="secondary" onclick="saveToken()">Save Token</button>
-        <button class="danger" onclick="stopAll()">Stop All</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>All Running Tasks</h2>
-      <div class="muted" id="allRunningSummary">Unified live view of all currently running tasks across all modules.</div>
-      <div id="allRunningTasksList" class="muted" style="margin-top:8px;">No running tasks right now.</div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <h2>1. Login (Username & Password)</h2>
-        <label>Instagram Username</label>
-        <input id="igUser" placeholder="Instagram username" />
-        <label>Instagram Password</label>
-        <input id="igPass" type="password" placeholder="Instagram password" />
-        <div id="tfaBox" style="display:none;">
-          <label>6-Digit 2FA Code</label>
-          <input id="ig2fa" placeholder="6-digit 2FA code" />
-        </div>
-        <div class="row"><button onclick="loginPassword()">Login with Password</button></div>
-
-        <details>
-          <summary>Fallback: Login via Session ID</summary>
-          <label>Session ID Cookie</label>
-          <input id="sidInput" type="password" placeholder="Paste sessionid cookie value" />
-          <div class="row"><button class="secondary" onclick="loginSession()">Login with Session ID</button></div>
-        </details>
-
-        <h3 style="margin-top:16px; font-size:0.95rem;">Saved Accounts</h3>
-        <div id="accountsList" class="muted">None yet.</div>
-      </div>
-
-      <div class="card">
-        <h2>2. Start Task & GC / Chat Fetcher</h2>
-        <label>Login Source (WS Session or Saved Account)</label>
-        <select id="taskAccount" onchange="syncAccountSelectors(this.value)"></select>
-
-        <div class="row">
-          <button class="secondary" onclick="fetchThreads(true)">Fetch GC List</button>
-          <button class="secondary" onclick="fetchThreads(false)">Fetch All Chats</button>
-          <button class="secondary" onclick="selectAllLoaded(true)">Select All</button>
-          <button class="secondary" onclick="selectAllLoaded(false)">Clear</button>
-          <span class="muted" id="threadStatus"></span>
-        </div>
-
-        <div id="threadPicker" class="picker-box"></div>
-
-        <label>Thread IDs (pick from GC list above or paste comma-separated IDs)</label>
-        <input id="threadIdsInput" type="text" placeholder="Fetched GCs appear above, or paste numeric Thread IDs" />
-
-        <label>Target Name ({TARGET})</label>
-        <input id="targetInput" placeholder="Enter target name" />
-
-        <div class="two-col-inline">
-          <div>
-            <label>Message Speed</label>
-            <select id="speedMode">
-              <option value="slow" selected>Slow (50–60s)</option>
-              <option value="fast">Fast (8–10s)</option>
-            </select>
-          </div>
-          <div>
-            <label>Name Change (NC) Mode</label>
-            <select id="ncMode">
-              <option value="true" selected>With NC</option>
-              <option value="false">Without NC</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="row"><button onclick="startTask()">Start Task</button></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>3. Multi-GC Text + NC Sender (Separate Feature)</h2>
-      <div class="muted">Sends text to each selected/entered GC, then optionally changes that GC's name (With NC / Without NC) before moving to the next GC. Uses the same WS login session.</div>
-
-      <div class="grid-2" style="margin-top:8px;">
-        <div>
-          <label>WS Session / Login</label>
-          <select id="mgcLoginSelect"></select>
-
-          <label>Target Name ({TARGET}) or Custom Text</label>
-          <input id="mgcTargetInput" placeholder="Target name for template (or leave blank if using custom text)" />
-
-          <label>Custom Message Text (optional — uses template if blank)</label>
-          <input id="mgcCustomText" placeholder="Optional custom message text" />
-        </div>
-        <div>
-          <label>GC Thread IDs (uses Selected Thread IDs above if left blank)</label>
-          <input id="mgcThreadIdsInput" placeholder="Leave blank to use Selected Thread IDs, or paste comma-separated GC IDs" />
-
-          <div class="two-col-inline">
-            <div>
-              <label>Speed Mode</label>
-              <select id="mgcSpeedMode">
-                <option value="fast" selected>Fast (8–10s)</option>
-                <option value="slow">Slow (50–60s)</option>
-              </select>
-            </div>
-            <div>
-              <label>NC Option</label>
-              <select id="mgcNcMode">
-                <option value="true" selected>With NC (send text then rename GC)</option>
-                <option value="false">Without NC (send text only)</option>
-              </select>
-            </div>
-          </div>
-
-          <label>New GC Name Text (optional — defaults to Group Name Template / Target)</label>
-          <input id="mgcNcText" placeholder="Optional GC name after sending text" />
-        </div>
-      </div>
-
-      <div class="row">
-        <button onclick="startMultiGc()">Start Multi-GC Sender</button>
-        <button class="secondary" onclick="fillMultiGcFromSelected()">Copy Selected GCs</button>
-      </div>
-
-      <div id="multiGcJobsList" class="muted" style="margin-top:10px;">No Multi-GC sender jobs yet.</div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <h2>4. Group Chat Creator (With Cooldowns)</h2>
-        <div class="muted">Enter at least <strong>2 usernames</strong>. Resolves usernames to IDs and creates groups with cooldowns.</div>
-        <label>Account</label>
-        <select id="gcCreatorAccount"></select>
-
-        <label>Usernames to Add (comma-separated, at least 2)</label>
-        <input id="gcCreateUsernames" type="text" placeholder="e.g. @user_one, @user_two, user_three" />
-
-        <div class="two-col-inline">
-          <div>
-            <label>Number of Groups to Create</label>
-            <input id="gcCreateCount" type="number" min="1" max="50" value="3" />
-          </div>
-          <div>
-            <label>Target Name ({TARGET})</label>
-            <input id="gcCreateTarget" placeholder="Optional target name" />
-          </div>
-        </div>
-
-        <label>Group Title Template</label>
-        <input id="gcCreateTitle" type="text" placeholder="{TARGET} #{N}" />
-
-        <div class="two-col-inline">
-          <div>
-            <label>Min Cooldown (sec)</label>
-            <input id="gcMinCd" type="number" min="10" value="25" />
-          </div>
-          <div>
-            <label>Max Cooldown (sec)</label>
-            <input id="gcMaxCd" type="number" min="10" value="45" />
-          </div>
-        </div>
-
-        <label>Initial Message After Creation</label>
-        <select id="gcSendPing">
-          <option value="true" selected>Send welcome ping so GC appears in inbox</option>
-          <option value="false">Do not send initial message</option>
-        </select>
-
-        <div class="row">
-          <button onclick="startGroupCreator()">Start Creating Groups</button>
-          <button class="secondary" onclick="useCreatedIdsForTask()">Use Created IDs in Task</button>
-        </div>
-
-        <div id="creatorJobsList" class="muted" style="margin-top:10px;">No group creation jobs yet.</div>
-      </div>
-
-      <div class="card">
-        <h2>5. Mobile Group Invite Link Extractor</h2>
-        <div class="muted">Extracts mobile invite links for the selected/entered group IDs above.</div>
-        <label>Account</label>
-        <select id="inviteAccount"></select>
-
-        <label>Group Thread IDs to Extract (uses Selected Thread IDs if left blank)</label>
-        <input id="inviteThreadIds" type="text" placeholder="Leave blank to use Selected Thread IDs" />
-
-        <div class="row">
-          <button onclick="extractInviteLinks()">Extract Invite Links</button>
-          <button class="secondary" onclick="copyExtractedLinks()">Copy Links</button>
-        </div>
-
-        <div id="inviteLinksResult" class="link-box">
-          <div class="muted">No invite links extracted yet.</div>
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>6. WebSocket Multi-Sender (igrapiweb)</h2>
-      <div class="muted" id="wsMetaBar">Separate WebSocket worker engine (socket pool, live socket scaling, dgw/iris fallback, rotation, auto-recycle & health checks).</div>
-
-      <div class="grid-2" style="margin-top:10px;">
-        <div>
-          <label>Session Name</label>
-          <input id="wsSessionName" placeholder="e.g. ws_acc_1" />
-          <label>Instagram Session ID</label>
-          <input id="wsSessionId" type="password" placeholder="sessionid value" />
-          <label>GC Name Text</label>
-          <input id="wsGcName" placeholder="Group rename text" />
-          <label>Message Text</label>
-          <input id="wsMsgText" placeholder="Message body text" />
-        </div>
-        <div>
-          <div class="two-col-inline">
-            <div>
-              <label>Thread ID (numeric)</label>
-              <input id="wsThreadId" placeholder="Primary numeric thread ID" />
-            </div>
-            <div>
-              <label>Sockets (1–10, live changeable)</label>
-              <input id="wsSocketPool" type="number" min="1" max="10" value="1" />
-            </div>
-          </div>
-          <label>Extra Thread IDs (optional comma-separated, processed one-by-one)</label>
-          <input id="wsThreadIds" placeholder="Leave blank to use Thread ID above" />
-          <div class="two-col-inline">
-            <div>
-              <label>Msg Min Delay (s)</label>
-              <input id="wsDelayMin" type="number" step="0.01" min="0.01" value="0.1" />
-            </div>
-            <div>
-              <label>Msg Max Delay (s)</label>
-              <input id="wsDelayMax" type="number" step="0.01" min="0.01" value="0.2" />
-            </div>
-          </div>
-          <div class="two-col-inline">
-            <div>
-              <label>Rename Min Delay (s)</label>
-              <input id="wsRenameMin" type="number" step="0.5" min="1" value="5" />
-            </div>
-            <div>
-              <label>Rename Max Delay (s)</label>
-              <input id="wsRenameMax" type="number" step="0.5" min="1" value="15" />
-            </div>
-          </div>
-          <div class="row">
-            <button onclick="addWsSession()">Add & Start WS Session</button>
-          </div>
-        </div>
-      </div>
-
-      <div id="wsSessionsList" class="muted" style="margin-top:12px;">No WebSocket sessions yet.</div>
-    </div>
-
-    <div class="grid-2">
-      <div class="card">
-        <h2>7. Active Tasks</h2>
-        <div id="tasksList" class="muted">No tasks yet.</div>
-      </div>
-
-      <div class="card">
-        <h2>8. Message & Group Rename Templates</h2>
-        <div class="muted">Enter <strong>one line</strong> using <code>{TARGET}</code>. Picks a random emoji formatted as <code>&lt;😎&gt;</code> on each of the 11 lines.</div>
-        <label>Single Line Message Template</label>
-        <input id="templateLineInput" type="text" placeholder="<{TARGET}> Kɪ Mᴀᴀ Mᴏᴛɪ !< Gᴀɴᴅ Wᴀʟɪ> Rᴀɴᴅ!> <😎>" />
-
-        <label>Group Name Template (when NC is ON, uses <code>{TARGET}</code> + <code>&lt;⚡️&gt;</code>)</label>
-        <input id="groupTitleInput" type="text" placeholder="{TARGET} <⚡️>" />
-
-        <div class="row">
-          <button onclick="saveTemplate()">Save Templates</button>
-          <button class="warn" onclick="resetTemplate()">Reset Defaults</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>9. Add User to Selected Group (With Safety Cooldown)</h2>
-      <div class="muted">Adds a specific user (numeric IG ID or <code>@username</code>) to selected group threads with a minimum <strong>20s safety cooldown</strong> between groups.</div>
-      <div class="grid-2" style="margin-top:8px;">
-        <div>
-          <label>Account</label>
-          <select id="addMemberAccount"></select>
-
-          <label>User ID or @Username to Add</label>
-          <input id="addMemberInput" type="text" placeholder="e.g. 1234567890 or @username" />
-        </div>
-        <div>
-          <label>Target Group Thread IDs (uses Selected Thread IDs if left blank)</label>
-          <input id="addMemberThreadIds" type="text" placeholder="Leave blank to use Selected Thread IDs" />
-
-          <label>Safety Cooldown Between Groups (sec, min 20s)</label>
-          <input id="addMemberCooldown" type="number" min="20" step="1" value="25" />
-        </div>
-      </div>
-      <div class="row">
-        <button onclick="addUserToSelectedGroups()">Add to Selected Group(s)</button>
-      </div>
-      <div id="addMemberResult" class="link-box">
-        <div class="muted">No member-add actions run yet.</div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="top" style="margin-bottom:4px;">
-        <div>
-          <h2 style="margin:0;">10. System & Activity Logs</h2>
-          <div class="muted" id="logsCountBar">Showing latest panel events and errors.</div>
-        </div>
-        <div class="row" style="margin:0;">
-          <button class="secondary" onclick="refreshState()">Refresh Logs</button>
-          <button class="danger" onclick="clearLogs()">Delete Logs</button>
-        </div>
-      </div>
-      <div id="panelLogsBox" class="logs-box">No logs recorded yet.</div>
-    </div>
-  </div>
-
-  <div class="toast" id="toast"></div>
-
-  <script>
-    const TOKEN_KEY = "ig_panel_token";
-    document.getElementById("tokenInput").value = localStorage.getItem(TOKEN_KEY) || "";
-    let loadedThreads = [];
-    let latestCreatedIds = [];
-    let latestExtractedLinks = [];
-
-    function showToast(msg, err = false) {
-      const el = document.getElementById("toast");
-      el.textContent = msg;
-      el.style.borderColor = err ? "#ef4444" : "#22c55e";
-      el.style.display = "block";
-      clearTimeout(window._t);
-      window._t = setTimeout(() => { el.style.display = "none"; }, 4500);
-    }
-
-    function saveToken() {
-      localStorage.setItem(TOKEN_KEY, document.getElementById("tokenInput").value.trim());
-      showToast("Token saved");
-      refreshState();
-    }
-
-    async function api(path, method = "GET", body = null, timeoutMs = 15000) {
-      const tok = localStorage.getItem(TOKEN_KEY) || "";
-      const headers = { "Content-Type": "application/json" };
-      if (tok) headers["X-Panel-Token"] = tok;
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-      let res;
-      try {
-        res = await fetch(path, {
-          method,
-          headers,
-          body: body ? JSON.stringify(body) : null,
-          signal: ctrl.signal,
-        });
-      } finally {
-        clearTimeout(timer);
-      }
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok && res.status !== 202) {
-        throw new Error(data.detail || `Request failed (${res.status})`);
-      }
-      return { status: res.status, data };
-    }
-
-    function parseSelectedLogin(rawVal) {
-      const v = String(rawVal || "").trim();
-      if (v.startsWith("ws:")) return { ws_uid: v.slice(3), username: null };
-      if (v.startsWith("ig:")) return { ws_uid: null, username: v.slice(3) };
-      return { ws_uid: null, username: v || null };
-    }
-
-    function syncAccountSelectors(val) {
-      if (!val) return;
-      const parsed = parseSelectedLogin(val);
-      if (parsed.username) {
-        for (const id of ["gcCreatorAccount", "inviteAccount", "addMemberAccount"]) {
-          const el = document.getElementById(id);
-          if (el && Array.from(el.options).some(o => o.value === parsed.username)) {
-            el.value = parsed.username;
-          }
-        }
-      }
-      const mgcSel = document.getElementById("mgcLoginSelect");
-      if (mgcSel && Array.from(mgcSel.options).some(o => o.value === val)) {
-        mgcSel.value = val;
-      }
-    }
-
-    function parseThreadStringList(rawStr) {
-      return String(rawStr || "")
-        .split(",")
-        .map(s => s.trim())
-        .filter(s => /^\\d+$/.test(s));
-    }
-
-    function getSelectedThreadStrings() {
-      return parseThreadStringList(document.getElementById("threadIdsInput").value);
-    }
-
-    function renderThreadPicker() {
-      const selected = new Set(getSelectedThreadStrings());
-      const picker = document.getElementById("threadPicker");
-      if (!loadedThreads.length) {
-        picker.innerHTML = "";
-        return;
-      }
-      picker.innerHTML = loadedThreads.map(t => {
-        const idStr = String(t.id);
-        const isPicked = selected.has(idStr);
-        return `<button type="button" class="pick-btn ${isPicked ? "picked" : "secondary"}" onclick="toggleThreadId('${idStr}')">
-          <span>${isPicked ? "✅" : "⬜"} ${escapeHtml(t.label)}</span>
-          <span class="tid-mono">${escapeHtml(idStr)}</span>
-        </button>`;
-      }).join("");
-    }
-
-    function escapeHtml(s) {
-      return String(s || "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-    }
-
-    function toggleThreadId(idStr) {
-      const cleanId = String(idStr).trim();
-      const input = document.getElementById("threadIdsInput");
-      const list = getSelectedThreadStrings();
-      const idx = list.indexOf(cleanId);
-      if (idx >= 0) list.splice(idx, 1);
-      else list.push(cleanId);
-      input.value = list.join(", ");
-      renderThreadPicker();
-    }
-
-    function selectAllLoaded(selectAll) {
-      if (!loadedThreads.length) return showToast("Fetch GCs/chats first", true);
-      document.getElementById("threadIdsInput").value = selectAll
-        ? loadedThreads.map(t => String(t.id).trim()).filter(s => /^\\d+$/.test(s)).join(", ")
-        : "";
-      renderThreadPicker();
-    }
-
-    let isRefreshing = false;
-    async function refreshState() {
-      if (isRefreshing) return;
-      isRefreshing = true;
-      try {
-        const { data } = await api("/api/state");
-        const s = data.stats;
-        document.getElementById("statsBar").textContent =
-          `CPU ${s.cpu_percent}% · RAM ${s.ram_percent}% (${s.ram_used_gb}/${s.ram_total_gb} GB) · RSS ${s.rss_mb} MB · Sent ${data.global_messages_sent} · Uptime ${data.uptime}`;
-
-        document.getElementById("wsMetaBar").textContent =
-          `igrapiweb: ${data.igrapiweb_available ? "Available" : "Not Installed"} · Default Pool Size: ${data.ws_socket_pool} · WS-only recycle active`;
-
-        const accs = Object.keys(data.accounts || {});
-        const wsList = data.ws_sessions || [];
-        const mgcJobs = data.multi_gc_jobs || [];
-        const cJobs = data.group_creator_jobs || [];
-        const stdTasks = data.tasks || [];
-
-        const runningItems = [];
-        for (const t of stdTasks) {
-          if (t.running) {
-            runningItems.push({
-              kind: "Task",
-              id: t.task_id,
-              title: `${escapeHtml(t.username || "")} → <strong>${escapeHtml(t.target_name || "")}</strong>`,
-              meta: `Threads: ${(t.thread_ids || []).length} · Sent: ${t.msg_count || 0} · ${escapeHtml(t.last_event || "")} (${escapeHtml(t.last_update || "")})`,
-              stopHtml: `<button class="danger" onclick="stopTask('${escapeHtml(t.task_id)}')">Stop</button>`,
-            });
-          }
-        }
-        for (const j of mgcJobs) {
-          if (j.running) {
-            runningItems.push({
-              kind: "Multi-GC",
-              id: j.job_id,
-              title: `${escapeHtml(j.label || "")} · <strong>${escapeHtml(j.target_name || "")}</strong>`,
-              meta: `GCs: ${(j.thread_ids || []).length} · Sent: ${j.msg_count || 0} · NC: ${j.rename_count || 0} · ${escapeHtml(j.last_event || "")} (${escapeHtml(j.last_update || "")})`,
-              stopHtml: `<button class="danger" onclick="stopMultiGc('${escapeHtml(j.job_id)}')">Stop</button>`,
-            });
-          }
-        }
-        for (const j of cJobs) {
-          if (j.running) {
-            runningItems.push({
-              kind: "Creator",
-              id: j.job_id,
-              title: `@${escapeHtml(j.username || "")} · <strong>${j.created_count || 0}/${j.count || 0}</strong> created`,
-              meta: `${escapeHtml(j.last_event || "")} (${escapeHtml(j.last_update || "")})`,
-              stopHtml: `<button class="danger" onclick="stopGroupCreator('${escapeHtml(j.job_id)}')">Stop</button>`,
-            });
-          }
-        }
-        for (const w of wsList) {
-          const wst = w.stats || {};
-          if (wst.status === "live") {
-            runningItems.push({
-              kind: "WS",
-              id: w.session_name || w.uid,
-              title: `<strong>${escapeHtml(w.session_name || "")}</strong> · Thread <span class="tid-mono">${escapeHtml(w.thread_id || "")}</span>`,
-              meta: `Sockets: ${wst.sockets_live || 0}/${wst.sockets_total || 0} · Sent: ${wst.sent || 0} · Renames: ${wst.renames || 0}`,
-              stopHtml: `<button class="danger" onclick="wsAction('${escapeHtml(w.uid)}', 'stop')">Stop</button>`,
-            });
-          }
-        }
-
-        const runBox = document.getElementById("allRunningTasksList");
-        const runSummary = document.getElementById("allRunningSummary");
-        runSummary.textContent = `Currently running: ${runningItems.length} active item(s) across all sections.`;
-        if (!runningItems.length) {
-          runBox.innerHTML = `<div class="muted">No running tasks right now.</div>`;
-        } else {
-          runBox.innerHTML = runningItems.map(item => `
-            <div class="list-item">
-              <div>
-                <div><span class="badge on">RUNNING</span> <span class="badge speed-badge">${escapeHtml(item.kind)}</span> <strong>${escapeHtml(item.id)}</strong> · ${item.title}</div>
-                <div class="muted">${item.meta}</div>
-              </div>
-              ${item.stopHtml}
-            </div>
-          `).join("");
-        }
-
-        const loginOptions = [];
-        for (const w of wsList) {
-          loginOptions.push({ val: `ws:${w.uid}`, text: `WS: ${w.session_name}` });
-        }
-        for (const u of accs) {
-          loginOptions.push({ val: `ig:${u}`, text: `@${u} (saved)` });
-        }
-
-        for (const id of ["taskAccount", "mgcLoginSelect"]) {
-          const sel = document.getElementById(id);
-          const prev = sel.value;
-          sel.innerHTML = loginOptions.map(o => `<option value="${escapeHtml(o.val)}">${escapeHtml(o.text)}</option>`).join("");
-          if (loginOptions.some(o => o.val === prev)) sel.value = prev;
-        }
-
-        for (const id of ["gcCreatorAccount", "inviteAccount", "addMemberAccount"]) {
-          const sel = document.getElementById(id);
-          const prev = sel.value;
-          sel.innerHTML = accs.map(u => `<option value="${escapeHtml(u)}">@${escapeHtml(u)}</option>`).join("");
-          if (accs.includes(prev)) sel.value = prev;
-        }
-
-        const accBox = document.getElementById("accountsList");
-        if (!accs.length) {
-          accBox.innerHTML = `<div class="muted">No saved accounts yet.</div>`;
-        } else {
-          accBox.innerHTML = accs.map(u => {
-            const m = data.accounts[u];
-            return `<div class="list-item">
-              <div><strong>@${escapeHtml(u)}</strong> <span class="muted">(${escapeHtml(m.auth_method || "saved")})</span></div>
-              <button class="secondary" onclick="deleteAccount('${escapeHtml(u)}')">Remove</button>
-            </div>`;
-          }).join("");
-        }
-
-        const mgcBox = document.getElementById("multiGcJobsList");
-        if (!mgcJobs.length) {
-          mgcBox.innerHTML = `<div class="muted">No Multi-GC sender jobs yet.</div>`;
-        } else {
-          mgcBox.innerHTML = mgcJobs.map(j => `
-            <div class="list-item">
-              <div>
-                <div><strong>${escapeHtml(j.job_id)}</strong> · ${escapeHtml(j.label)} · <strong>${escapeHtml(j.target_name)}</strong>
-                  <span class="badge ${j.running ? "on" : "off"}">${j.running ? "RUNNING" : "STOPPED"}</span>
-                  <span class="badge speed-badge">${escapeHtml((j.speed_mode || "slow").toUpperCase())}</span>
-                  <span class="badge nc-badge">${j.use_nc ? "WITH NC" : "NO NC"}</span>
-                </div>
-                <div class="muted">GCs: ${(j.thread_ids || []).length} · Sent: ${j.msg_count} · NC: ${j.rename_count} · ${escapeHtml(j.last_event || "")} (${escapeHtml(j.last_update || "")})</div>
-              </div>
-              ${j.running ? `<button class="danger" onclick="stopMultiGc('${escapeHtml(j.job_id)}')">Stop</button>` : ""}
-            </div>
-          `).join("");
-        }
-
-        const tBox = document.getElementById("tasksList");
-        if (!stdTasks.length) {
-          tBox.innerHTML = `<div class="muted">No tasks created yet.</div>`;
-        } else {
-          tBox.innerHTML = stdTasks.map(t => `
-            <div class="list-item">
-              <div>
-                <div><strong>${escapeHtml(t.task_id)}</strong> · ${escapeHtml(t.username || "")} → <strong>${escapeHtml(t.target_name)}</strong>
-                  <span class="badge ${t.running ? "on" : "off"}">${t.running ? "RUNNING" : "STOPPED"}</span>
-                  <span class="badge speed-badge">${escapeHtml((t.speed_mode || "slow").toUpperCase())}</span>
-                  <span class="badge nc-badge">${t.use_nc !== false ? "WITH NC" : "NO NC"}</span>
-                </div>
-                <div class="muted">Sent: ${t.msg_count} · ${escapeHtml(t.last_event || "Idle")} (${escapeHtml(t.last_update || "")})</div>
-              </div>
-              <div class="row" style="margin:0;">
-                ${t.running
-                  ? `<button class="danger" onclick="stopTask('${escapeHtml(t.task_id)}')">Stop</button>`
-                  : `<button class="secondary" onclick="removeTask('${escapeHtml(t.task_id)}')">Remove</button>`}
-              </div>
-            </div>
-          `).join("");
-        }
-
-        const cBox = document.getElementById("creatorJobsList");
-        if (!cJobs.length) {
-          cBox.innerHTML = `<div class="muted">No group creation jobs yet.</div>`;
-        } else {
-          const allIds = [];
-          for (const j of cJobs) {
-            for (const cid of (j.created_ids || [])) {
-              if (!allIds.includes(String(cid))) allIds.push(String(cid));
-            }
-          }
-          latestCreatedIds = allIds;
-
-          cBox.innerHTML = cJobs.map(j => `
-            <div class="list-item">
-              <div>
-                <div><strong>${escapeHtml(j.job_id)}</strong> · @${escapeHtml(j.username)} · <strong>${j.created_count}/${j.count}</strong> created
-                  <span class="badge ${j.running ? "on" : "off"}">${j.running ? "CREATING" : "DONE"}</span>
-                </div>
-                <div class="muted">${escapeHtml(j.last_event || "")} (${escapeHtml(j.last_update || "")})</div>
-                ${(j.created_ids && j.created_ids.length)
-                  ? `<div class="tid-mono" style="margin-top:4px;">IDs: ${escapeHtml(j.created_ids.join(", "))}</div>`
-                  : ""}
-              </div>
-              ${j.running ? `<button class="danger" onclick="stopGroupCreator('${escapeHtml(j.job_id)}')">Stop</button>` : ""}
-            </div>
-          `).join("");
-        }
-
-        const wsBox = document.getElementById("wsSessionsList");
-        if (!wsList.length) {
-          wsBox.innerHTML = `<div class="muted">No WebSocket sessions added yet.</div>`;
-        } else {
-          wsBox.innerHTML = wsList.map(w => {
-            const st = w.stats || {};
-            const live = st.status === "live";
-            const sockInpId = `wsLiveSock_${w.uid}`;
-            const activeSockEl = document.getElementById(sockInpId);
-            const curSockVal = (activeSockEl && document.activeElement === activeSockEl)
-              ? activeSockEl.value
-              : (w.socket_pool || 1);
-            return `<div class="list-item">
-              <div>
-                <div><strong>${escapeHtml(w.session_name)}</strong> <span class="tid-mono">(${escapeHtml(w.uid)})</span> · Thread <span class="tid-mono">${escapeHtml(w.thread_id)}</span>
-                  <span class="badge ${live ? "on" : "off"}">${escapeHtml((st.status || "stopped").toUpperCase())}</span>
-                  <span class="badge speed-badge">🔌 ${st.sockets_live || 0}/${st.sockets_total || 0} (pool:${w.socket_pool || 1})</span>
-                  ${st.session_status ? `<span class="badge nc-badge">🩺 ${escapeHtml(st.session_status)}</span>` : ""}
-                </div>
-                <div class="muted">Sent: ${st.sent || 0} · Fail: ${st.failed || 0} · Renames: ${st.renames || 0} · Recycles: ${st.recycles || 0} · Delay: ${w.delay_min}-${w.delay_max}s · Ren: ${w.rename_min}-${w.rename_max}s</div>
-                ${st.last_error ? `<div class="tid-mono" style="color:#fca5a5; margin-top:2px;">Err: ${escapeHtml(st.last_error)}</div>` : ""}
-                <div class="row" style="margin-top:6px;">
-                  <span class="muted">Live Sockets (1–10):</span>
-                  <input id="${escapeHtml(sockInpId)}" type="number" min="1" max="10" value="${curSockVal}" style="width:74px; padding:5px 8px;" />
-                  <button class="secondary" onclick="wsSetSockets('${escapeHtml(w.uid)}')">Set Sockets</button>
-                </div>
-              </div>
-              <div class="row" style="margin:0;">
-                ${live
-                  ? `<button class="danger" onclick="wsAction('${escapeHtml(w.uid)}', 'stop')">Stop</button>`
-                  : `<button onclick="wsAction('${escapeHtml(w.uid)}', 'start')">Start</button>`}
-                <button class="secondary" onclick="wsAdjust('${escapeHtml(w.uid)}', -0.1, 0)">Msg -0.1</button>
-                <button class="secondary" onclick="wsAdjust('${escapeHtml(w.uid)}', 0.1, 0)">Msg +0.1</button>
-                <button class="secondary" onclick="wsAdjust('${escapeHtml(w.uid)}', 0, -1)">Ren -1</button>
-                <button class="secondary" onclick="wsAdjust('${escapeHtml(w.uid)}', 0, 1)">Ren +1</button>
-                <button class="secondary" onclick="wsAction('${escapeHtml(w.uid)}', 'recycle')">Recycle</button>
-                <button class="secondary" onclick="wsDelete('${escapeHtml(w.uid)}')">Delete</button>
-              </div>
-            </div>`;
-          }).join("");
-        }
-
-        const logsBox = document.getElementById("panelLogsBox");
-        const logsCountBar = document.getElementById("logsCountBar");
-        const logEntries = Array.isArray(data.logs) ? data.logs : [];
-        logsCountBar.textContent = `Showing ${logEntries.length} log entries.`;
-        if (!logEntries.length) {
-          logsBox.innerHTML = `<div class="muted">No logs recorded yet.</div>`;
-        } else {
-          const wasNearBottom = (logsBox.scrollHeight - logsBox.scrollTop - logsBox.clientHeight) < 36;
-          logsBox.innerHTML = logEntries.map(line => `<div class="log-line">${escapeHtml(line)}</div>`).join("");
-          if (wasNearBottom) {
-            logsBox.scrollTop = logsBox.scrollHeight;
-          }
-        }
-
-        const tplEl = document.getElementById("templateLineInput");
-        if (document.activeElement !== tplEl) {
-          tplEl.value = data.template || "";
-        }
-        const gtEl = document.getElementById("groupTitleInput");
-        if (document.activeElement !== gtEl) {
-          gtEl.value = data.group_title_template || "{TARGET} <⚡️>";
-        }
-      } catch (e) {
-        document.getElementById("statsBar").textContent = e && e.name === "AbortError" ? "State request timed out" : e.message;
-      } finally {
-        isRefreshing = false;
-      }
-    }
-
-    async function clearLogs() {
-      try {
-        await api("/api/logs", "DELETE");
-        document.getElementById("panelLogsBox").innerHTML = `<div class="muted">No logs recorded yet.</div>`;
-        document.getElementById("logsCountBar").textContent = "Showing 0 log entries.";
-        showToast("Logs deleted");
-      } catch (e) {
-        showToast(e.message, true);
-      }
-    }
-
-    async function fetchThreads(onlyGroups = true) {
-      const rawSel = document.getElementById("taskAccount").value;
-      const parsed = parseSelectedLogin(rawSel);
-      document.getElementById("threadStatus").textContent = "Loading...";
-      try {
-        const params = new URLSearchParams();
-        if (parsed.ws_uid) params.set("ws_uid", parsed.ws_uid);
-        if (parsed.username) params.set("username", parsed.username);
-        const { data } = await api(`/api/threads?${params.toString()}`);
-        const allItems = Array.isArray(data.threads) ? data.threads : [];
-        loadedThreads = onlyGroups ? allItems.filter(t => Boolean(t.is_group)) : allItems;
-        if (!loadedThreads.length && onlyGroups && allItems.length) {
-          loadedThreads = allItems;
-        }
-        renderThreadPicker();
-        document.getElementById("threadStatus").textContent = `${loadedThreads.length} ${onlyGroups ? "GCs" : "chats"} loaded`;
-      } catch (e) {
-        document.getElementById("threadStatus").textContent = "";
-        showToast(e.message, true);
-      }
-    }
-
-    function fillMultiGcFromSelected() {
-      const tids = getSelectedThreadStrings();
-      if (!tids.length) return showToast("Select or enter GC thread IDs first", true);
-      document.getElementById("mgcThreadIdsInput").value = tids.join(", ");
-      showToast(`Copied ${tids.length} GC ID(s)`);
-    }
-
-    async function startMultiGc() {
-      try {
-        const parsed = parseSelectedLogin(document.getElementById("mgcLoginSelect").value);
-        const customRaw = document.getElementById("mgcThreadIdsInput").value.trim();
-        const thread_ids = customRaw ? parseThreadStringList(customRaw) : getSelectedThreadStrings();
-        const target_name = document.getElementById("mgcTargetInput").value.trim() || document.getElementById("targetInput").value.trim();
-        const custom_text = document.getElementById("mgcCustomText").value.trim();
-        const nc_text = document.getElementById("mgcNcText").value.trim();
-        const speed_mode = document.getElementById("mgcSpeedMode").value;
-        const use_nc = document.getElementById("mgcNcMode").value === "true";
-
-        const { data } = await api("/api/multi-gc/start", "POST", {
-          username: parsed.username,
-          ws_uid: parsed.ws_uid,
-          thread_ids,
-          target_name,
-          custom_text,
-          nc_text,
-          speed_mode,
-          use_nc,
-        });
-        showToast(`Started Multi-GC ${data.job_id} (${data.speed_mode}, ${data.use_nc ? "with NC" : "without NC"})`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function stopMultiGc(jobId) {
-      try {
-        await api(`/api/multi-gc/${encodeURIComponent(jobId)}/stop`, "POST");
-        showToast(`Stopped Multi-GC ${jobId}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function addUserToSelectedGroups() {
-      try {
-        const username = document.getElementById("addMemberAccount").value;
-        const member_input = document.getElementById("addMemberInput").value.trim();
-        const customRaw = document.getElementById("addMemberThreadIds").value.trim();
-        const thread_ids = customRaw ? parseThreadStringList(customRaw) : getSelectedThreadStrings();
-        const rawCd = parseFloat(document.getElementById("addMemberCooldown").value);
-        const cooldown_sec = Number.isFinite(rawCd) ? Math.max(20, rawCd) : 25;
-        document.getElementById("addMemberCooldown").value = cooldown_sec;
-
-        if (!member_input) return showToast("Enter a user ID or @username to add", true);
-        if (!thread_ids.length) return showToast("Select or enter at least 1 valid group ID first", true);
-
-        const outBox = document.getElementById("addMemberResult");
-        outBox.innerHTML = `<div class="muted">Adding ${escapeHtml(member_input)} to ${thread_ids.length} group(s) with >=${cooldown_sec}s safety cooldown...</div>`;
-
-        const { data } = await api("/api/groups/add-user", "POST", {
-          username,
-          thread_ids,
-          member_input,
-          cooldown_sec,
-        });
-
-        const rows = Array.isArray(data.results) ? data.results : [];
-        outBox.innerHTML = rows.map(r => {
-          const ok = r.status === "added";
-          return `<div class="link-row">
-            <div><strong>${escapeHtml(r.target_label || member_input)}</strong> → Thread <span class="tid-mono">${escapeHtml(r.thread_id)}</span>
-              <span class="badge ${ok ? "on" : "off"}">${escapeHtml((r.status || "").toUpperCase())}</span>
-            </div>
-          </div>`;
-        }).join("");
-
-        showToast(`Added to ${data.added_count}/${data.total_threads} group(s) (cooldown ${data.safety_cooldown_sec}s)`);
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function addWsSession() {
-      try {
-        const extraTids = parseThreadStringList(document.getElementById("wsThreadIds").value);
-        const payload = {
-          session_name: document.getElementById("wsSessionName").value.trim(),
-          session_id: document.getElementById("wsSessionId").value.trim(),
-          gc_name_text: document.getElementById("wsGcName").value.trim(),
-          msg_text: document.getElementById("wsMsgText").value.trim(),
-          thread_id: document.getElementById("wsThreadId").value.trim(),
-          thread_ids: extraTids.length ? extraTids : null,
-          socket_pool: parseInt(document.getElementById("wsSocketPool").value, 10) || 1,
-          delay_min: parseFloat(document.getElementById("wsDelayMin").value) || 0.1,
-          delay_max: parseFloat(document.getElementById("wsDelayMax").value) || 0.2,
-          rename_min: parseFloat(document.getElementById("wsRenameMin").value) || 5.0,
-          rename_max: parseFloat(document.getElementById("wsRenameMax").value) || 15.0,
-          auto_start: true,
-        };
-        const { data } = await api("/api/ws/sessions", "POST", payload);
-        document.getElementById("wsSessionId").value = "";
-        if (data.started) {
-          showToast(`WS session "${payload.session_name}" starting`);
-        } else {
-          showToast(`Saved as stopped: ${data.error || "check socket/session"}`, true);
-        }
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function wsSetSockets(uid) {
-      try {
-        const el = document.getElementById(`wsLiveSock_${uid}`);
-        const rawVal = parseInt(el ? el.value : "1", 10) || 1;
-        const socket_pool = Math.max(1, Math.min(10, rawVal));
-        const { data } = await api(`/api/ws/sessions/${encodeURIComponent(uid)}/sockets`, "POST", { socket_pool });
-        showToast(`${uid}: sockets set to ${data.socket_pool}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function wsAction(uid, action) {
-      try {
-        await api(`/api/ws/sessions/${encodeURIComponent(uid)}/${action}`, "POST");
-        showToast(`WS ${action} -> ${uid}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function wsAdjust(uid, msgDelta, renameDelta) {
-      try {
-        await api(`/api/ws/sessions/${encodeURIComponent(uid)}/adjust`, "POST", {
-          msg_delta: msgDelta || null,
-          rename_delta: renameDelta || null,
-        });
-        showToast("WS delays updated");
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function wsDelete(uid) {
-      try {
-        await api(`/api/ws/sessions/${encodeURIComponent(uid)}`, "DELETE");
-        showToast(`Deleted WS session ${uid}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function loginSession() {
-      try {
-        const sid = document.getElementById("sidInput").value.trim();
-        const { data } = await api("/api/login/session", "POST", { session_id: sid });
-        document.getElementById("sidInput").value = "";
-        showToast(`Logged in as @${data.username}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function loginPassword() {
-      try {
-        const username = document.getElementById("igUser").value.trim();
-        const password = document.getElementById("igPass").value;
-        const two_factor_code = document.getElementById("ig2fa").value.trim() || null;
-        const { status, data } = await api("/api/login/password", "POST", { username, password, two_factor_code });
-        if (status === 202 && data.two_factor_required) {
-          document.getElementById("tfaBox").style.display = "block";
-          showToast("2FA code required—enter it and click again", true);
-          return;
-        }
-        document.getElementById("igPass").value = "";
-        document.getElementById("ig2fa").value = "";
-        document.getElementById("tfaBox").style.display = "none";
-        showToast(`Logged in as @${data.username}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function deleteAccount(u) {
-      try {
-        await api(`/api/accounts/${encodeURIComponent(u)}`, "DELETE");
-        showToast(`Removed @${u}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function startTask() {
-      try {
-        const parsed = parseSelectedLogin(document.getElementById("taskAccount").value);
-        const target_name = document.getElementById("targetInput").value.trim();
-        const speed_mode = document.getElementById("speedMode").value;
-        const use_nc = document.getElementById("ncMode").value === "true";
-        const thread_ids = getSelectedThreadStrings();
-        const { data } = await api("/api/tasks/start", "POST", {
-          username: parsed.username,
-          ws_uid: parsed.ws_uid,
-          thread_ids,
-          target_name,
-          speed_mode,
-          use_nc,
-        });
-        showToast(`Started task ${data.task_id} (${data.speed_mode}, ${data.use_nc ? "with NC" : "no NC"})`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function startGroupCreator() {
-      try {
-        const username = document.getElementById("gcCreatorAccount").value;
-        const count = parseInt(document.getElementById("gcCreateCount").value, 10) || 1;
-        const target_name = document.getElementById("gcCreateTarget").value.trim() || document.getElementById("targetInput").value.trim();
-        const title_template = document.getElementById("gcCreateTitle").value.trim() || null;
-        const usernames = document.getElementById("gcCreateUsernames").value
-          .split(",").map(s => s.trim().replace(/^@+/, "")).filter(Boolean);
-        const min_cooldown = parseFloat(document.getElementById("gcMinCd").value) || 25;
-        const max_cooldown = parseFloat(document.getElementById("gcMaxCd").value) || 45;
-        const send_ping = document.getElementById("gcSendPing").value === "true";
-
-        const { data } = await api("/api/groups/create", "POST", {
-          username, count, title_template, target_name, usernames, min_cooldown, max_cooldown, send_ping
-        });
-        showToast(`Started group creator ${data.job_id} (${data.count} groups)`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function stopGroupCreator(jobId) {
-      try {
-        await api(`/api/groups/create/${encodeURIComponent(jobId)}/stop`, "POST");
-        showToast(`Stopped creator ${jobId}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    function useCreatedIdsForTask() {
-      if (!latestCreatedIds.length) return showToast("No created group IDs yet", true);
-      document.getElementById("threadIdsInput").value = latestCreatedIds.join(", ");
-      renderThreadPicker();
-      showToast(`Loaded ${latestCreatedIds.length} created group IDs`);
-    }
-
-    async function extractInviteLinks() {
-      try {
-        const username = document.getElementById("inviteAccount").value;
-        const customRaw = document.getElementById("inviteThreadIds").value.trim();
-        const thread_ids = customRaw ? parseThreadStringList(customRaw) : getSelectedThreadStrings();
-        if (!thread_ids.length) {
-          return showToast("Select or enter at least 1 valid group ID first", true);
-        }
-
-        const resBox = document.getElementById("inviteLinksResult");
-        resBox.innerHTML = `<div class="muted">Extracting links for ${thread_ids.length} thread(s)...</div>`;
-
-        const { data } = await api("/api/groups/invite-links", "POST", { username, thread_ids });
-        latestExtractedLinks = Array.isArray(data.results) ? data.results : [];
-
-        resBox.innerHTML = latestExtractedLinks.map(r => {
-          if (r.invite_link) {
-            return `<div class="link-row">
-              <div><strong>${escapeHtml(r.title)}</strong> <span class="tid-mono">(${escapeHtml(r.thread_id)})</span></div>
-              <div class="tid-mono" style="margin-top:4px; color:#6ee7b7;">${escapeHtml(r.invite_link)}</div>
-            </div>`;
-          }
-          return `<div class="link-row">
-            <div><strong>${escapeHtml(r.title)}</strong> <span class="tid-mono">(${escapeHtml(r.thread_id)})</span></div>
-            <div class="muted" style="margin-top:3px;">${escapeHtml(r.status || "No link returned")}</div>
-          </div>`;
-        }).join("");
-
-        const okCount = latestExtractedLinks.filter(x => x.invite_link).length;
-        showToast(`Extracted ${okCount}/${latestExtractedLinks.length} invite links`);
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function copyExtractedLinks() {
-      const links = latestExtractedLinks.map(x => x.invite_link).filter(Boolean);
-      if (!links.length) return showToast("No extracted invite links to copy", true);
-      try {
-        await navigator.clipboard.writeText(links.join("\\n"));
-        showToast(`Copied ${links.length} invite link(s)`);
-      } catch (_) {
-        showToast("Clipboard blocked—copy directly from the list above", true);
-      }
-    }
-
-    async function stopTask(id) {
-      try {
-        await api(`/api/tasks/${encodeURIComponent(id)}/stop`, "POST");
-        showToast(`Stopped ${id}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function removeTask(id) {
-      try {
-        await api(`/api/tasks/${encodeURIComponent(id)}`, "DELETE");
-        showToast(`Removed ${id}`);
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function stopAll() {
-      try {
-        await api("/api/tasks/stop-all", "POST");
-        showToast("Stopped all tasks, Multi-GC jobs, creators & WS sessions");
-        refreshState();
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function saveTemplate() {
-      try {
-        const template = document.getElementById("templateLineInput").value;
-        const group_title_template = document.getElementById("groupTitleInput").value;
-        const { data } = await api("/api/template", "POST", { template, group_title_template });
-        document.getElementById("templateLineInput").value = data.template || template;
-        document.getElementById("groupTitleInput").value = data.group_title_template || "{TARGET} <⚡️>";
-        showToast("Templates saved");
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    async function resetTemplate() {
-      try {
-        const { data } = await api("/api/template/reset", "POST");
-        document.getElementById("templateLineInput").value = data.template || "";
-        document.getElementById("groupTitleInput").value = data.group_title_template || "{TARGET} <⚡️>";
-        showToast("Templates reset to defaults");
-      } catch (e) { showToast(e.message, true); }
-    }
-
-    document.getElementById("threadIdsInput").addEventListener("input", renderThreadPicker);
-    refreshState();
-    setInterval(refreshState, 4000);
-  </script>
-</body>
-</html>
-"""
-
-
-@app.get("/", response_class=HTMLResponse)
-def index(request: Request):
-    return HTMLResponse(content=HTML_PAGE)
-
-
-@app.get("/health")
-async def health_check():
-    return {"ok": True, "status": "live", "uptime": str(datetime.now() - BOT_START_TIME).split(".")[0]}
+        check("missing sessionid rejected", "Never paste it in a chat" in str(exc))
+
+    engine = UserbotEngine(admins_path=Path(tempfile.mkdtemp()) / "admins.json")
+    fake = FakeClient()
+    runner = OnlineRunner(engine, fake, thread_id=987654321, poll_seconds=5)
+
+    # Baseline: history is swallowed, nothing sent.
+    fake.inbox.append(_FakeMsg("1000", 1, "!ping"))
+    runner.poll_once()
+    check("baseline history produces no sends", fake.sent == [])
+
+    # Admin command in the thread -> bot sends the reply to that thread.
+    fake.inbox.append(_FakeMsg("1001", 1, "!ping"))
+    runner.poll_once()
+    check("live !ping -> this bot's speed line sent to the GC thread",
+          any(t.startswith("bot ") and "ms" in t and ids == [987654321]
+              for t, ids in fake.sent))
+
+    # React toggle -> next message from the target gets a reaction call.
+    fake.inbox.append(_FakeMsg("1002", 1, "!react 😂 @friend1"))
+    runner.poll_once()
+    fake.sent.clear()
+    fake.inbox.append(_FakeMsg("1003", 2, "lol"))
+    runner.poll_once()
+    check("live reaction sent for target's message",
+          bool(fake.reactions) and fake.reactions[0][0] == 987654321
+          and fake.reactions[0][1] == 1003 and fake.reactions[0][2] == "😂")
+
+    # !slideon: the locked text is slid onto EVERY message of the
+    # target user; !slideoff stops it.
+    slides: list = []
+    _orig_send = fake.direct_send
+    def _rec_send(text, thread_ids=None, reply_to_message=None):
+        slides.append((text, getattr(reply_to_message, "id", None)))
+        return _orig_send(text, thread_ids=thread_ids,
+                          reply_to_message=reply_to_message)
+    fake.direct_send = _rec_send
+    fake.inbox.append(_FakeMsg("1050", 1, "!slideon @friend1 sher agya"))
+    runner.poll_once()
+    fake.inbox.append(_FakeMsg("1051", 2, "anything at all"))
+    runner.poll_once()
+    check("live !slideon slides the locked text on the target's message",
+          ("sher agya", "1051") in slides)
+    fake.inbox.append(_FakeMsg("1052", 1, "!slideoff @friend1"))
+    runner.poll_once()
+    slides.clear()
+    fake.inbox.append(_FakeMsg("1053", 2, "hello again"))
+    runner.poll_once()
+    check("live !slideoff stops the slide lock",
+          not any(t == "sher agya" for t, _ in slides))
+    fake.direct_send = _orig_send
+
+    # Slide-locked messages jump the poll queue: even with an admin
+    # command (with its own send) ahead of the target's message in
+    # the same poll, the slide goes out FIRST (the ~3s lag fix).
+    fake.inbox.append(_FakeMsg("1060", 1, "!slideon @friend1 locked!"))
+    runner.poll_once()
+    fake.sent.clear()
+    fake.inbox.append(_FakeMsg("1061", 1, "!say first-in-line"))
+    fake.inbox.append(_FakeMsg("1062", 2, "target speaks"))
+    runner.poll_once()
+    _texts = [t for t, _ in fake.sent]
+    check("slide lock jumps the queue (no waiting behind other sends)",
+          "locked!" in _texts and "first-in-line" in _texts
+          and _texts.index("locked!") < _texts.index("first-in-line"))
+    fake.inbox.append(_FakeMsg("1063", 1, "!slideoff @friend1"))
+    runner.poll_once()
+
+    # Non-admin commands are IGNORED live (all commands admin-only now).
+    fake.sent.clear()
+    fake.inbox.append(_FakeMsg("1004", 2, "!say hello"))
+    runner.poll_once()
+    check("non-admin !say ignored live (nothing sent)", fake.sent == [])
+
+    # GC management live: !add (verified method), !kick (private endpoint).
+    fake.inbox.append(_FakeMsg("1006", 1, "!add @newmember"))
+    runner.poll_once()
+    check("live !add calls direct_thread_add_users for the right thread/user",
+          fake.added == [(987654321, [3])])
+    fake.inbox.append(_FakeMsg("1007", 1, "!kick @baduser"))
+    runner.poll_once()
+    check("live !kick calls the remove_users (plural) thread endpoint",
+          any(ep.endswith("/remove_users/") for ep, _ in fake.private_calls))
+    check("live !kick sends user_ids as a JSON list like add_user does",
+          any(json.loads(d.get("user_ids", "[]")) == ["4"]
+              for ep, d in fake.private_calls if ep.endswith("/remove_users/")))
+    fake.inbox.append(_FakeMsg("1008", 1, "!giveadmin @friend1"))
+    runner.poll_once()
+    check("live !giveadmin calls the add_admins thread endpoint",
+          any(ep.endswith("/add_admins/") for ep, _ in fake.private_calls))
+    check("live !giveadmin sends user_ids as a JSON list like add_user does",
+          any(json.loads(d.get("user_ids", "[]")) == ["2"]
+              for ep, d in fake.private_calls if ep.endswith("/add_admins/")))
+    fake.inbox.append(_FakeMsg("1009", 1, "!removeadmin @friend1"))
+    runner.poll_once()
+    check("live !removeadmin calls the remove_admins thread endpoint",
+          any(ep.endswith("/remove_admins/") for ep, _ in fake.private_calls))
+
+    # !gcnc: verified instagrapi title update.
+    fake.inbox.append(_FakeMsg("1010", 1, "!gcnc Sher GC"))
+    runner.poll_once()
+    check("live !gcnc renames the GC via direct_thread_update_title",
+          getattr(fake, "title_calls", []) == [(987654321, "Sher GC")]
+          and any("Group name changed" in t for t, _ in fake.sent))
+    # !showpfp: fetch the pfp (download stubbed) and send it as a photo.
+    runner._download_image = lambda url, name: Path("/tmp/fake_pfp.jpg")
+    fake.inbox.append(_FakeMsg("1011", 1, "!showpfp @friend1"))
+    runner.poll_once()
+    check("live !showpfp sends the fetched profile photo into the GC",
+          bool(getattr(fake, "photo_sends", []))
+          and any("profile photo" in t for t, _ in fake.sent))
+    # ---- !dsay v2: ms interval, slide-replies, every bot, !stop ---------
+    check("dsay interval is milliseconds now", 0 < DSAY_INTERVAL_MS < 1000)
+    d1 = engine.handle("irwnks", "!dsay sher")
+    task1 = next(a for a in d1 if a["type"] == "repeat_task")
+    d2 = engine.handle("irwnks", "!dsay sher")
+    task2 = next(a for a in d2 if a["type"] == "repeat_task")
+    check("dsay: a second bot joins the SAME run (no competing loop)",
+          task1["run_id"] == task2["run_id"] == engine.dsay_run_id
+          and not any(a["type"] == "send" for a in d2))
+    # Drive a short loop manually: 3 sends, fast interval, slides expected.
+    fake.sent.clear()
+    fake.reactions.clear()
+    if hasattr(fake, "reply_sends"):
+        fake.reply_sends.clear()
+    fake.inbox.append(_FakeMsg("3001", 2, "target practice"))
+    task1 = dict(task1, max_sends=3, interval_seconds=0.05)
+    runner.start_dsay_loop(task1)
+    import time as _time
+    _time.sleep(0.6)
+    sher = [t for t, _ in fake.sent if t == "sher"]
+    check("dsay loop sends the text repeatedly", len(sher) == 3)
+    check("dsay sends SLIDE on the newest message",
+          len(getattr(fake, "reply_sends", [])) == 3
+          and fake.reply_sends[0][1] == "3001")
+    # !stop (via any bot's engine call) halts a running loop fleet-wide.
+    d3 = engine.handle("irwnks", "!dsay again")
+    task3 = dict(next(a for a in d3 if a["type"] == "repeat_task"),
+                 max_sends=50, interval_seconds=0.1)
+    runner.start_dsay_loop(task3)
+    _time.sleep(0.35)
+    engine.handle("irwnks", "!stop")
+    count_at_stop = sum(1 for t, _ in fake.sent if t == "again")
+    _time.sleep(0.45)
+    check("dsay: !stop halts the loop (all bots watch the run id)",
+          1 <= count_at_stop <= 5
+          and sum(1 for t, _ in fake.sent if t == "again") == count_at_stop)
+    # Image downloads prefer the bot's authenticated session.
+    runner.__dict__.pop("_download_image", None)  # undo showpfp stub
+    import types as _t2
+    fake.private = _t2.SimpleNamespace(
+        get=lambda url, timeout=30: _t2.SimpleNamespace(content=b"IMGDATA"))
+    got = runner._download_image("https://example.com/x.jpg", "_test_dl.jpg")
+    check("image download uses the logged-in session first",
+          got.read_bytes() == b"IMGDATA")
+    got.unlink()
+    del fake.private
+
+    # ---- !sliderply RELAY: polls note the head, the relay hops ---------
+    on = engine.handle("irwnks", "!sliderply sher aa gaya")
+    check("sliderply: owner turns it ON with a text",
+          engine.slider_text == "sher aa gaya"
+          and any(a["type"] == "send" and "ON" in a["text"] for a in on))
+    fleet_s = BotFleet(engine, thread_id=987654321, poll_seconds=3,
+                       active_path=Path(tempfile.mkdtemp()) / "active_gcs.json")
+    r_main = OnlineRunner(engine, fake, thread_id=987654321,
+                          poll_seconds=3, role="main", fleet=fleet_s)
+    fleet_s.register_main(r_main, "prvrkengluckyleng")
+    fakeB = FakeClient()
+    fakeB.users = [_FakeUser(1, "irwnks"), _FakeUser(2, "friend1"),
+                   _FakeUser(7, "workerbot"), _FakeUser(8, "prvrkengluckyleng")]
+    fake.users.append(_FakeUser(7, "workerbot"))
+    r_b = OnlineRunner(engine, fakeB, thread_id=987654321,
+                       poll_seconds=3, role="full", fleet=fleet_s)
+    fleet_s.bots.append({"number": 2, "username": "workerbot",
+                         "role": "full", "runner": r_b})
+    r_main.poll_once()  # baselines
+    r_b.poll_once()
+    fake.inbox.append(_FakeMsg("4001", 2, "hi"))
+    fakeB.inbox.append(_FakeMsg("4001", 2, "hi"))
+    r_main.poll_once()
+    r_b.poll_once()
+    check("relay: a poll notes the human message as the chain head",
+          engine.chain_item_id == "4001")
+    r_main._relay_tick()  # Bot 1's turn: slides on the human message
+    head_a = engine.chain_item_id
+    r_b._relay_tick()     # Bot 2's turn: slides on Bot 1's slide
+    head_b = engine.chain_item_id
+    check("relay: hops rotate Bot 1 -> Bot 2, each on the previous slide",
+          ("sher aa gaya", "4001") in getattr(fake, "reply_sends", [])
+          and ("sher aa gaya", head_a) in getattr(fakeB, "reply_sends", [])
+          and head_a != "4001" and head_b not in ("4001", head_a))
+    r_main._relay_tick()       # turn passes back to Bot 1
+    check("relay: the chain continues Bot 2 -> Bot 1 on Bot 2's slide",
+          ("sher aa gaya", head_b) in getattr(fake, "reply_sends", []))
+    fakeB.inbox.append(_FakeMsg("4003", 2, "!ping"))
+    r_b.poll_once()
+    check("relay: command messages never become the chain head",
+          engine.chain_item_id != "4003"
+          and not any(mid == "4003" for _, mid in
+                      getattr(fakeB, "reply_sends", [])))
+    import types as _t3
+    fakeB.inbox.append(_FakeMsg("4004", 2, None,
+                                media=_t3.SimpleNamespace(
+                                    media_type=1, thumbnail_url="https://e/x.jpg")))
+    r_b.poll_once()
+    r_b._relay_tick()  # Bot 2's turn in the rotation
+    check("relay: media messages become the head and get slid on",
+          engine.chain_item_id != "4004"
+          and ("sher aa gaya", "4004") in getattr(fakeB, "reply_sends", []))
+    engine.handle("irwnks", "!sliderply off")
+    slides_now = (len(getattr(fake, "reply_sends", []))
+                  + len(getattr(fakeB, "reply_sends", [])))
+    fakeB.inbox.append(_FakeMsg("4005", 2, "still here?"))
+    r_b.poll_once()
+    r_main._relay_tick()
+    r_b._relay_tick()
+    check("relay: OFF means no hops and no noting",
+          engine.slider_text is None
+          and engine.chain_item_id != "4005"
+          and (len(getattr(fake, "reply_sends", []))
+               + len(getattr(fakeB, "reply_sends", []))) == slides_now)
+    # Self-start: slider back ON with the chain headless (fresh start),
+    # GC quiet - a poll seeds the head from the newest message and the
+    # relay takes it from there.
+    engine.handle("irwnks", "!sliderply sher aa gaya")
+    engine.chain_item_id = None
+    r_b.poll_once()
+    r_main._relay_tick()
+    check("relay: quiet GC - a poll seeds the head, the relay self-starts",
+          ("sher aa gaya", "4005") in getattr(fake, "reply_sends", [])
+          or ("sher aa gaya", "4005") in getattr(fakeB, "reply_sends", []))
+    engine.handle("irwnks", "!sliderply off")
+
+    # ---- stop latency: stops jump the queue, slides are capped ----------
+    # Regression (live report 2026-11-17): during a slide flood the off
+    # command sat behind a queue of chain messages and took ~2 minutes.
+    engine.handle("irwnks", "!sliderply sher")
+    fakeC = FakeClient()
+    r_c = OnlineRunner(engine, fakeC, thread_id=987654321,
+                       poll_seconds=3, role="main")
+    r_c.poll_once()  # baseline
+    for i in range(5):
+        fakeC.inbox.append(_FakeMsg(f"500{i}", 2, f"chain {i}"))
+    fakeC.inbox.append(_FakeMsg("5009", 1, "!sliderply off"))
+    r_c.poll_once()
+    check("stop fix: !sliderply off jumps the queue - zero slides first",
+          engine.slider_text is None
+          and getattr(fakeC, "reply_sends", []) == [])
+    # Max-speed relay (RP 2026-11-19): NO turns, NO pacing - a lone
+    # bot chains on its OWN slides via the send-response ids, and the
+    # next hop fires the moment the previous send returns.
+    engine.handle("irwnks", "!sliderply sher")
+    engine.chain_item_id = None
+    fakeC.inbox.append(_FakeMsg("60000", 2, "flood"))
+    r_c.poll_once()
+    r_c._relay_tick()
+    first_head = engine.chain_item_id
+    r_c._relay_tick()  # immediately again: must hop, no interval gate
+    check("relay: hops are immediate - no pacing between sends",
+          getattr(fakeC, "reply_sends", [])[:1] == [("sher", "60000")]
+          and ("sher", first_head) in getattr(fakeC, "reply_sends", [])
+          and engine.chain_item_id != first_head)
+    engine.handle("irwnks", "!sliderply off")
+
+    # ---- Relay halt on repeated failure ----------------------------------
+    # Live lesson (JS edition, 2026-11-18): every send failed with the
+    # same directThread error, repeated dozens of times - the loop never
+    # stopped. Now 5 consecutive failed hops halt the slider fleet-wide
+    # and report once on the terminal (RP alone, never into the GC).
+    class _FailingClient(FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.send_attempts = 0
+
+        def direct_send(self, text, thread_ids=None, reply_to_message=None):
+            self.send_attempts += 1
+            raise RuntimeError(
+                "Cannot read properties of undefined (reading 'directThread')")
+
+    engine.handle("irwnks", "!sliderply sher")
+    engine.chain_item_id = None
+    fakeF = _FailingClient()
+    r_f = OnlineRunner(engine, fakeF, thread_id=987654321,
+                       poll_seconds=3, role="main")
+    r_f.poll_once()  # baseline
+    fakeF.inbox.append(_FakeMsg("70000", 2, "flood"))
+    r_f.poll_once()  # notes the head
+    for _ in range(RELAY_MAX_CONSECUTIVE_FAILURES - 1):
+        r_f._relay_tick()
+    check("relay halt: 4 failed hops in a row - slider still ON",
+          engine.slider_text == "sher"
+          and engine.chain_item_id == "70000")
+    r_f._relay_tick()  # 5th consecutive failure -> halt
+    check("relay halt: 5th consecutive failed hop turns slider OFF",
+          engine.slider_text is None and engine.chain_item_id is None)
+    check("relay halt: no more send attempts once halted",
+          fakeF.send_attempts == 2 * RELAY_MAX_CONSECUTIVE_FAILURES
+          and r_f._relay_tick() is False
+          and fakeF.send_attempts == 2 * RELAY_MAX_CONSECUTIVE_FAILURES)
+    # A successful hop resets the streak: 4 failures, one good hop, then
+    # failures need a fresh 5 to halt.
+    engine.handle("irwnks", "!sliderply sher")
+    engine.chain_item_id = None
+    fakeF2 = _FailingClient()
+    r_f2 = OnlineRunner(engine, fakeF2, thread_id=987654321,
+                        poll_seconds=3, role="main")
+    r_f2.poll_once()  # baseline
+    fakeF2.inbox.append(_FakeMsg("70001", 2, "flood"))
+    r_f2.poll_once()
+    for _ in range(RELAY_MAX_CONSECUTIVE_FAILURES - 1):
+        r_f2._relay_tick()
+    fake_ok = FakeClient()
+    fake_ok.inbox = fakeF2.inbox
+    r_f2.client = fake_ok
+    check("relay halt: a successful hop resets the failure streak",
+          r_f2._relay_tick() is True and engine.slider_text == "sher")
+    r_f2.client = fakeF2
+    engine.chain_item_id = "70001"  # head the failing client can find
+    for _ in range(RELAY_MAX_CONSECUTIVE_FAILURES - 1):
+        r_f2._relay_tick()
+    check("relay halt: streak reset means 4 fresh failures don't halt",
+          engine.slider_text == "sher")
+    r_f2._relay_tick()
+    check("relay halt: 5 fresh failures after the reset halt again",
+          engine.slider_text is None)
+    engine.handle("irwnks", "!sliderply off")
+
+    # ---- Multi-bot fleet -------------------------------------------------
+    worker = FakeClient()
+    fleet = BotFleet(engine, thread_id=987654321, poll_seconds=3,
+                     active_path=Path(tempfile.mkdtemp()) / "active_gcs.json")
+    fleet.register_main(runner, "prvrkengluckyleng")
+    runner.fleet = fleet  # the self-test's main runner joins the fleet
+    msg = fleet.add_client(worker, "workerbot")
+    check("fleet: Bot 2 added with FULL authority",
+          msg.startswith("✅ Bot 2 added") and "FULL authority" in msg)
+    check("fleet: duplicate bot refused",
+          "already running" in fleet.add_client(worker, "workerbot"))
+    check("fleet: !bots list shows Bot 1 + Bot 2, both full authority",
+          "Bot 1" in fleet.describe() and "Bot 2" in fleet.describe()
+          and "workerbot" in fleet.describe()
+          and "full authority" in fleet.describe())
+    # Fleet v2 behaviour, driven on a manually built full-authority
+    # runner (add_client's own runner has a background loop; separate
+    # fake keeps these checks deterministic).
+    worker2 = FakeClient()
+    full = OnlineRunner(engine, worker2, thread_id=987654321,
+                        poll_seconds=3, role="full", fleet=fleet)
+    full.poll_once()  # baseline
+    worker2.inbox.append(_FakeMsg("2001", 2, "lol again"))
+    full.poll_once()
+    check("fleet: Bot 2 reacts to the shared !react target",
+          bool(worker2.reactions) and worker2.reactions[-1][1] == 2001)
+    # The SAME command delivered to both bots: the first to poll executes
+    # it, the other must not duplicate the reply (fleet claim).
+    fake.inbox.append(_FakeMsg("2003", 1, "!time"))
+    worker2.inbox.append(_FakeMsg("2003", 1, "!time"))
+    main_time_before = sum(1 for t, _ in fake.sent if "🕒" in t)
+    full.poll_once()    # Bot 2 polls first -> Bot 2 answers
+    runner.poll_once()  # Bot 1 sees the same message id afterwards
+    check("fleet: one command, exactly one execution across the fleet",
+          sum(1 for t, _ in worker2.sent if "🕒" in t) == 1
+          and sum(1 for t, _ in fake.sent if "🕒" in t) == main_time_before)
+    # !ping is the exception: EVERY bot reports its own speed line.
+    fake.inbox.append(_FakeMsg("2005", 1, "!ping"))
+    worker2.inbox.append(_FakeMsg("2005", 1, "!ping"))
+    full.poll_once()
+    runner.poll_once()
+    check("fleet: !ping -> every bot reports its own speed",
+          any(t.startswith("bot ") for t, _ in worker2.sent)
+          and any(t.startswith("bot ") for t, _ in fake.sent))
+    # !menu is Bot 1-only even though every bot is full authority.
+    fake.inbox.append(_FakeMsg("2004", 1, "!menu"))
+    worker2.inbox.append(_FakeMsg("2004", 1, "!menu"))
+    full.poll_once()
+    runner.poll_once()
+    check("fleet: !menu is displayed by Bot 1 only",
+          any("SYSTEM INFORMATION" in t for t, _ in fake.sent)
+          and not any("SYSTEM INFORMATION" in t for t, _ in worker2.sent))
+    # Fleet commands through Bot 1: non-owner is consumed silently, owner
+    # gets the list, !addbot is routed to the fleet.
+    sent_before = len(fake.sent)
+    check("fleet: non-owner !bots is consumed silently",
+          runner._fleet_command("friend1", "!bots") is True
+          and len(fake.sent) == sent_before)
+    check("fleet: owner !bots replies with the list",
+          runner._fleet_command("irwnks", "!bots") is True
+          and any("Bots live in this GC" in t for t, _ in fake.sent))
+    fleet.add_bot_by_session = lambda sid, tid=None: "stub: bot added"
+    check("fleet: owner !addbot routes the sessionid to the fleet",
+          runner._fleet_command("irwnks", "!addbot SOMESessionID") is True
+          and any("stub: bot added" in t for t, _ in fake.sent))
+    # !ingc (Multi-GC): activates that GC for the whole fleet from
+    # its link; the fleet keeps serving the GCs it already had.
+    check("fleet: owner !ingc activates the new GC for every bot",
+          runner._fleet_command(
+              "irwnks",
+              "!ingc https://www.instagram.com/direct/t/555666777/",
+              987654321) is True
+          and 555666777 in fleet.active_thread_ids()
+          and 987654321 in fleet.active_thread_ids()
+          and any("activated" in t for t, _ in fake.sent)
+          and any(ids == [555666777] and "bots are here" in t
+                  for t, ids in fake.sent))
+    _orig_dt = fake.direct_thread
+    def _dt(thread_id, amount=20):
+        if int(thread_id) == 999999:
+            raise RuntimeError("thread fetch HTTP 404")
+        return _orig_dt(thread_id, amount=amount)
+    fake.direct_thread = _dt
+    check("fleet: !ingc to a GC the bot can't open is refused, not activated",
+          runner._fleet_command("irwnks", "!ingc 999999", 987654321) is True
+          and 999999 not in fleet.active_thread_ids())
+    fake.direct_thread = _orig_dt
+    fleet.deactivate_thread(555666777)  # tidy: seed GC only from here
+    check("fleet: Bot 1 cannot be removed",
+          "main bot" in fleet.remove_bot(1))
+    check("fleet: Bot 2 removed cleanly",
+          fleet.remove_bot(2).startswith("✅ Bot 2"))
+    check("fleet: list after removal has no Bot 2",
+          "Bot 2" not in fleet.describe())
+    # Regression (live bug 2026-11-14): the added account's OWN pk is
+    # never inside its own thread.users list - it must still be added.
+    worker3 = FakeClient()
+    worker3.user_id = 777  # cashnhoe-style: not among users [1, 2]
+    msg3 = fleet.add_client(worker3, "cashnhoe")
+    check("fleet: member whose pk is not in own users list is added (Bot 3)",
+          msg3.startswith("✅ Bot 3 added"))
+    fleet.remove_bot(3)
+
+    class _OtherIdClient(FakeClient):
+        def direct_thread(self, thread_id, amount=20):
+            t = super().direct_thread(thread_id, amount=amount)
+            t.id = "555000111222"  # msys-style id != legacy GC id
+            return t
+    msg5 = fleet.add_client(_OtherIdClient(), "otherid")
+    check("fleet: member with a different thread-id representation is added",
+          msg5.startswith("✅") and "added" in msg5)
+    fleet.remove_bot(4 if "Bot 4" in msg5 else 3)
+
+    class _NoAccessClient(FakeClient):
+        def direct_thread(self, thread_id, amount=20):
+            raise RuntimeError("403 not authorized for this thread")
+    msg4 = fleet.add_client(_NoAccessClient(), "outsider")
+    check("fleet: account that cannot open the GC is refused",
+          "can't open this GC" in msg4)
+
+    class _SeedBlindClient(FakeClient):
+        def direct_thread(self, thread_id, amount=20):
+            if int(thread_id) == 987654321:
+                raise RuntimeError("thread fetch HTTP 404")
+            return super().direct_thread(thread_id, amount=amount)
+    msg6 = fleet.add_client(_SeedBlindClient(), "seedblind",
+                            thread_id=555000)
+    check("fleet: !addbot verifies the GC the command came from, "
+          "not only the seed GC",
+          msg6.startswith("✅") and "added" in msg6)
+    if "Bot " in msg6:
+        fleet.remove_bot(int(msg6.split("Bot ")[1].split(" ")[0]))
+    check("default poll is 1s, floor 0.5s (bullet speed)",
+          DEFAULT_POLL_SECONDS == 1 and MIN_POLL_SECONDS == 0.5)
+    check("session section: empty by default (prompts still work)",
+          configured_sessions() == [])
+    globals()["SESSION_IDS"] = ["  abc123  ", "", "def456"]
+    check("session section: pasted ids are picked up cleaned",
+          configured_sessions() == ["abc123", "def456"])
+    globals()["SESSION_IDS"] = [""]
+
+    # Bot's own messages are ignored (no self-reply loop).
+    fake.sent.clear()
+    fake.inbox.append(_FakeMsg("1005", 99, "!ping", own=True))
+    runner.poll_once()
+    check("bot's own messages ignored", fake.sent == [])
+
+    # ---- sudo system (RP 2026-11-18) --------------------------------
+    def _stexts(acts):
+        return [a["text"] for a in acts if a["type"] == "send"]
+    _tmp3 = Path(tempfile.mkdtemp())
+    eng3 = UserbotEngine(admins_path=_tmp3 / "a3.json",
+                         welcome_path=_tmp3 / "w3.json",
+                         sudo_path=_tmp3 / "s3.json")
+    check("sudo: stranger blocked before grant",
+          eng3.handle("sudouser", "!ping") == [])
+    out = _stexts(eng3.handle("irwnks", "!sudo @sudouser"))
+    check("sudo: owner grants sudo", any("SUDO access" in t for t in out))
+    check("sudo: file persisted", (_tmp3 / "s3.json").exists())
+    out = _stexts(eng3.handle("sudouser", "!time"))
+    check("sudo: sudo user can use commands", "🕒" in " ".join(out))
+    check("sudo: sudo user still blocked from owner-only",
+          eng3.handle("sudouser", "!addadmin @someone") == [])
+    check("sudo: sudo user cannot grant sudo",
+          eng3.handle("sudouser", "!sudo @other") == [])
+    check("sudo: owner protected from unsudo",
+          any("owner" in t for t in
+              _stexts(eng3.handle("irwnks", "!unsudo @irwnks"))))
+    out = _stexts(eng3.handle("irwnks", "!unsudo @sudouser"))
+    check("sudo: owner revokes sudo", any("removed" in t for t in out))
+    check("sudo: revoked user blocked again",
+          eng3.handle("sudouser", "!ping") == [])
+
+    # ---- Multi-GC: activation, isolation, deactivation ------------------
+    engM = UserbotEngine(admins_path=Path(tempfile.mkdtemp()) / "a.json")
+    fakeM = FakeClient()
+    fleetM = BotFleet(engM, thread_id=111111, poll_seconds=3,
+                      active_path=Path(tempfile.mkdtemp()) / "active_gcs.json")
+    fleetM.activate_thread(222222)
+    rM = OnlineRunner(engM, fakeM, thread_id=111111, poll_seconds=3,
+                      role="main", fleet=fleetM,
+                      bot_label="Bot 1 (@prvrkengluckyleng, main)")
+    fleetM.register_main(rM, "prvrkengluckyleng")
+    fakeM.inboxes = {111111: [], 222222: []}
+    rM.poll_once(111111)  # baselines
+    rM.poll_once(222222)
+    # Slider ON in GC A only: a message in GC B must NOT be noted/slid.
+    fakeM.inboxes[111111].append(_FakeMsg("7001", 1, "!sliderply AAA"))
+    rM.poll_once(111111)
+    fakeM.inboxes[222222].append(_FakeMsg("7002", 2, "hello B"))
+    rM.poll_once(222222)
+    check("multi-GC: slider state is isolated per GC",
+          engM.gc_state(111111).slider_text == "AAA"
+          and engM.gc_state(222222).slider_text is None
+          and engM.gc_state(222222).chain_item_id is None)
+    # Slide lock in GC A only: friend1's message in B gets no slide,
+    # the same message in A does.
+    fakeM.inboxes[111111].append(_FakeMsg("7003", 1, "!slideon @friend1 LOCKED"))
+    rM.poll_once(111111)
+    fakeM.sent.clear()
+    fakeM.inboxes[222222].append(_FakeMsg("7004", 2, "speaking in B"))
+    rM.poll_once(222222)
+    in_b = [t for t, ids in fakeM.sent if ids == [222222]]
+    fakeM.inboxes[111111].append(_FakeMsg("7005", 2, "speaking in A"))
+    rM.poll_once(111111)
+    in_a = [t for t, ids in fakeM.sent if ids == [111111]]
+    check("multi-GC: slide lock fires in its own GC only",
+          "LOCKED" not in in_b and "LOCKED" in in_a)
+    # !stop in GC B must not stop GC A's dsay state (engine-level).
+    engM.handle("irwnks", "!dsay spamA")  # default GC = seed (111111)
+    engM.process_message({"sender": "irwnks", "text": "!stop",
+                          "thread_id": 222222})
+    check("multi-GC: !stop in GC B leaves GC A's dsay running",
+          engM.gc_state(111111).dsay_run_id != 0)
+    engM.process_message({"sender": "irwnks", "text": "!stop",
+                          "thread_id": 111111})
+    # Inbox watcher: !active from the owner in an unknown GC activates
+    # it fleet-wide and posts the confirmation there.
+    fakeM.fake_inbox_threads = [SimpleNamespace(
+        thread_id=333333, title="Fresh GC", last_text="!active",
+        last_sender=1, users={1: "irwnks", 2: "friend1"})]
+    rM._watcher_tick()
+    check("multi-GC: watcher activates a new GC on owner !active",
+          333333 in fleetM.active_thread_ids()
+          and any(t == "✅ Bot activated in this GC" and ids == [333333]
+                  for t, ids in fakeM.sent))
+    # ...but a member's !active does nothing.
+    fakeM.fake_inbox_threads = [SimpleNamespace(
+        thread_id=444444, title="Nope", last_text="!active",
+        last_sender=2, users={1: "irwnks", 2: "friend1"})]
+    rM._watcher_tick()
+    check("multi-GC: watcher ignores !active from non-admins",
+          444444 not in fleetM.active_thread_ids())
+    # !gcs lists the active set; !deactive removes just that GC.
+    out = rM._gc_command("irwnks", "!gcs", 111111)
+    check("multi-GC: !gcs lists active GCs",
+          out is True and any("Active GCs" in t and "222222" in t
+                              for t, _ in fakeM.sent))
+    rM._gc_command("irwnks", "!deactive", 222222)
+    check("multi-GC: !deactive removes only that GC",
+          222222 not in fleetM.active_thread_ids()
+          and 111111 in fleetM.active_thread_ids())
+    # Persistence: a fresh fleet on the same file sees the same set.
+    fleetM2 = BotFleet(engM, thread_id=999999, poll_seconds=3,
+                       active_path=fleetM._active_path)
+    check("multi-GC: active GCs persist across restarts",
+          111111 in fleetM2.active_thread_ids()
+          and 333333 in fleetM2.active_thread_ids()
+          and 222222 not in fleetM2.active_thread_ids())
+
+    print(f"\n{'ALL ONLINE TESTS PASSED' if not failures else str(len(failures)) + ' TEST(S) FAILED'}")
+    return 0 if not failures else 1
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=f"ρ 𝕣 ꪜ 𝕣 अब्बू ☽ GC Userbot ONLINE runner (bot @{BOT_USERNAME})")
+    parser.add_argument("--thread", help="GC thread id or full /direct/t/<id>/ link")
+    parser.add_argument("--session-file",
+                        help="private local file containing ONLY the sessionid")
+    parser.add_argument("--poll", type=float, default=DEFAULT_POLL_SECONDS,
+                        help=f"poll seconds (min {MIN_POLL_SECONDS})")
+    parser.add_argument("--check", action="store_true",
+                        help="log in, verify the account + thread, then exit")
+    parser.add_argument("--self-test", action="store_true",
+                        help="offline fake-client tests, no login, no network")
+    args = parser.parse_args(argv)
+
+    if args.self_test:
+        return run_self_test()
+    # SESSION SECTION: if RP pasted sessionids into the file, they win
+    # over prompts (explicit --session-file / IG_SESSIONID still win
+    # over the section). The first entry logs in Bot 1; the rest are
+    # auto-added as Bot 2, 3, 4... after startup.
+    file_sessions = configured_sessions()
+    use_file = bool(file_sessions) and not args.session_file \
+        and not os.environ.get("IG_SESSIONID")
+    if use_file:
+        os.environ["IG_SESSIONID"] = file_sessions[0]
+        print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  SESSION] using the SESSION SECTION in this file "
+              f"({len(file_sessions)} session(s) pasted) - no prompts.")
+    if not args.thread and GC_THREAD.strip():
+        args.thread = GC_THREAD.strip()
+        print("[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  SESSION] GC thread taken from the SESSION SECTION too.")
+    if not args.thread:
+        # THE ACTUAL RUN PATH: running this file directly (no arguments,
+        # e.g. VS Code's Run button) starts INTERACTIVE LIVE mode - it
+        # asks for the GC thread and the sessionid (hidden prompt, your
+        # machine only), verifies both, then goes live. This file is not
+        # a demo: --self-test / the engine file are the offline parts.
+        try:
+            print("=" * 60)
+            print("  ρ 𝕣 ꪜ 𝕣 अब्बू ☽ GC USERBOT - LIVE (bot @prvrkengluckyleng, owner @irwnks)")
+            print("=" * 60)
+            args.thread = input(
+                "\nPaste your GC thread link (or just the thread number):\n> ").strip()
+            if not args.thread:
+                print("No thread given - exiting.")
+                return 1
+            if not args.session_file and not os.environ.get("IG_SESSIONID"):
+                sid = getpass.getpass(
+                    "Paste the @prvrkengluckyleng sessionid (hidden, nothing will show):\n> ").strip()
+                if not sid:
+                    print("No sessionid given - exiting.")
+                    return 1
+                os.environ["IG_SESSIONID"] = sid  # this process only, never saved
+            interactive = True
+        except EOFError:
+            parser.print_usage()
+            print("\nNon-interactive run: pass --thread <id or GC link> and set "
+                  "IG_SESSIONID locally. Never paste a sessionid in chat.")
+            return 2
+    else:
+        interactive = False
+
+    thread_id = extract_thread_id(args.thread)
+    sessionid = read_sessionid(args.session_file)
+    client, _me = build_client(sessionid, expected_username=BOT_USERNAME)
+
+    engine = UserbotEngine()  # admins.json / welcome.json next to THIS file
+    fleet = BotFleet(engine, thread_id, args.poll)
+    runner = OnlineRunner(engine, client, thread_id, poll_seconds=args.poll,
+                          role="main", fleet=fleet,
+                          bot_label=f"Bot 1 (@{BOT_USERNAME}, main)")
+    fleet.register_main(runner, BOT_USERNAME)
+
+    if args.check or interactive:
+        thread = client.direct_thread(thread_id, amount=1)
+        runner.refresh_usernames(thread)
+        names = ", ".join(f"@{u}" for u in sorted(runner.username_by_pk.values()))
+        print(f"[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  CHECK] thread {thread_id} reachable ✅ members seen: {names or '(none in first page)'}")
+        if args.check:
+            print("[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉 ::  CHECK] session + thread OK. Run without --check to go live.")
+            return 0
+        answer = input("\nCheck passed ✅  Start the bot LIVE in that GC now? [y/N] ").strip().lower()
+        if answer != "y":
+            print("Not started.")
+            return 0
+
+    if use_file and len(file_sessions) > 1:
+        # Extra bots from the SESSION SECTION - no prompts at all.
+        for extra in file_sessions[1:]:
+            print(fleet.add_bot_by_session(extra))
+
+    if interactive and not use_file:
+        # Optional extra bots, added the SAFE way: hidden prompts in this
+        # terminal, nothing posted in the GC. (In-GC adding also works
+        # later via !addbot, but that sessionid is visible to members.)
+        while True:
+            extra = getpass.getpass(
+                "\nAdd another bot? Paste its sessionid (hidden), or press "
+                "Enter to start: ").strip()
+            if not extra:
+                break
+            print(fleet.add_bot_by_session(extra))
+
+    try:
+        runner.run_forever()
+    except KeyboardInterrupt:
+        print("\n[ρ 𝕣 ꪜ 𝕣 अब्बू ☽ 🐉] stopped by user. Bye!")
+    return 0
 
 
 if __name__ == "__main__":
-    backlog = 2048
-    limit_concurrency = 256
-    append_panel_log("SYS", f"Web panel listening on 0.0.0.0:{PORT} (DATA_DIR={DATA_DIR}, SOCKET_POOL={WS_SOCKET_POOL}, WS_RECYCLE={WS_WORKER_RECYCLE_SEC}s)")
-    uvicorn.run(
-        app,
-        host="0.0.0.0",
-        port=PORT,
-        log_level="warning",
-        backlog=backlog,
-        limit_concurrency=limit_concurrency,
-        timeout_keep_alive=15,
-    )
+    raise SystemExit(main())
